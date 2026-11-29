@@ -3,31 +3,9 @@ name: dr-drilldown
 description: Drill down on a cell in the Datarails Excel Add-in to see underlying detail — also the skill to use when the user asks to "explain the variance", "explain this number", "what's driving this", "what's behind this cell", or break a figure into its line items. In a live Excel context (add-in agent bridge available) DR formula cells drill through the add-in's own drill-down; with an .xlsx file (Claude Code) it resolves DR.GET formulas, reads hidden "dr control" filters, queries Datarails, and validates totals; with no workbook at all, the user can paste a DR.GET formula or give structured filters (no-file mode). Self-contained — discovers the client's financials table and fields on its own, no profile or setup step required.
 user-invocable: true
 allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
-  - mcp__datarails-finance-os__list_business_metrics
   - Read
-  - Write
-  - Bash
   - Glob
   - Grep
-  - AskUserQuestion
-  - execute_office_js
 argument-hint: "<cell-reference> [--by <field1,field2,...>] [--file <path-to-xlsx>]"
 ---
 
@@ -67,7 +45,7 @@ per Step 0, and never a reason to send the user to Connectors UI.)
 Decide which path to take **before** opening any file.
 
 Detect Excel context via the **guard** delegation point of the global Excel Context
-Contract (see CLAUDE.md — do not probe `agent.get_session` inline).
+Contract (see `skills/excel-context/references/excel-context-contract.md` — do not probe `agent.get_session` inline).
 
 - **Excel context active** (guard returns `excel_context: true` — live workbook + add-in bridge):
   **Delegate DR formula cells to the add-in agent drill-down. Do NOT use the openpyxl/MCP path below.**
@@ -98,7 +76,7 @@ Contract (see CLAUDE.md — do not probe `agent.get_session` inline).
      the drilled cell, its dependents, and the surrounding DR block the user is looking
      at — this is the baseline that makes step 7's before → after report a measurement
      instead of a guess. It is one cheap read of cells already on screen.
-  5. Fire the add-in agent drill-down (via the Excel Add-In bridge — see the Excel Context Contract in CLAUDE.md):
+  5. Fire the add-in agent drill-down (via the Excel Add-In bridge — see the Excel Context Contract in `skills/excel-context/references/excel-context-contract.md`):
      - **default / list breakdown** → `drilldown_list` (`sheetName`, `cellAddress`; `timeoutMs: 180000`)
      - **break down by a field** (`--by` / pivot) → `drilldown_by_pivot` (`sheetName`, `cellAddress`, `rowField`; optional `targetTemplateId`/`targetTemplateName`). **`rowField` is exactly one field** — if `--by` listed several, pass the first and tell the user a pivot drills one field at a time.
   6. **Read the result off the sheet — the bridge returns no data.** A successful drill's envelope is `{"status":"done","final":true}` with **`data: null`**; that is success, not failure. Find the sheet step 3 warned about by diffing the worksheet collection before/after, and read its used range. Row 1 echoes the source cell's filter context as `Source: | [<dimension>]:<member> | …` — one segment per filter the cell resolved, with dimension and member names discovered from the workbook at runtime, never assumed. **Use that row as the citation in place of `data.sources[]`**, and check it matches the cell you meant to drill. A pivot drill's total should equal the DR cell it came from; if it doesn't, say so rather than presenting the rows. The add-in resolves `dr_control` filters, dates (EOMONTH), and totals **natively** — do not re-derive them. **Skip Phases 0–5.**
@@ -115,13 +93,13 @@ Contract (see CLAUDE.md — do not probe `agent.get_session` inline).
      - Name the drill sheets that were created and ask whether to keep them as evidence
        or delete them. Never delete them unasked.
 
-  **Connection: none needed.** `drilldown_*` works on an **unconnected** workbook. Do not probe or branch on `isConnected`, and never tell the user a drill is unavailable because the workbook is unconnected. If a drill genuinely fails, read the envelope's `errorCode`/`errorMessage` and re-check param names against the fetched manual before concluding anything — never report a drill failure you have not probed (see `CLAUDE.md`'s Excel Context Contract). (`connect_file` is still required for `create_dynamic_range`.)
+  **Connection: none needed.** `drilldown_*` works on an **unconnected** workbook. Do not probe or branch on `isConnected`, and never tell the user a drill is unavailable because the workbook is unconnected. If a drill genuinely fails, read the envelope's `errorCode`/`errorMessage` and re-check param names against the fetched manual before concluding anything — never report a drill failure you have not probed (see the Excel Context Contract, `skills/excel-context/references/excel-context-contract.md`). (`connect_file` is still required for `create_dynamic_range`.)
 
 - **No Excel context, file provided** (guard returns `excel_context: false` — Claude Code with `--file`, no bridge): use the MCP/openpyxl workflow (Phases 0–5 below).
 
 - **No Excel context, no file** (the user pasted a formula or described a number in chat): use **no-file mode** (next section) — skip Phases 0–2 entirely.
 
-See the **Excel Context Contract** (CLAUDE.md) for the bridge protocol, drill-down commands, and gating.
+See the **Excel Context Contract** (`skills/excel-context/references/excel-context-contract.md`) for the bridge protocol, drill-down commands, and gating.
 
 ### No-file mode — chat-only intake (no workbook)
 

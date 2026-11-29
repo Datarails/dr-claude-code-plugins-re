@@ -2,27 +2,6 @@
 name: dr-profile
 description: Profile Datarails Finance OS table fields — how is a field distributed? Per-field statistics over the table's whole history — ranges, approximate percentiles, null rates, cardinality interpretation, and range-outlier flags — no severity ranking, no period scope. The MCP tools return baseline aggregates (SUM/AVG/MIN/MAX/COUNT for numeric, distinct-value samples for categorical); this skill derives the statistics client-side. For severity-ranked data-quality findings scoped to the latest fiscal year, use the anomalies skill.
 user-invocable: true
-allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
-  - mcp__datarails-finance-os__profile_numeric_fields
-  - mcp__datarails-finance-os__profile_categorical_fields
-  - mcp__datarails-finance-os__list_business_metrics
 argument-hint: "<table_id> [--numeric] [--categorical] [--field <field_name>]"
 ---
 
@@ -124,7 +103,7 @@ conversation, reuse them.** Discovery is cheap but not free.
   whole-history scan deliberately mixes all dates and all scenarios — it
   profiles the *data* (distribution, nulls, cardinality), and truncating the
   window would hide exactly the out-of-range values a profile exists to
-  surface. Never present a profiled SUM/AVG as a P&L number (the CLAUDE.md
+  surface. Never present a profiled SUM/AVG as a P&L number (the reporting skills'
   period-scoping rule applies to financial reporting, and this output is
   labeled accordingly); when the user wants a business-meaningful statistic,
   re-run the aggregation with an explicit scenario + date-range filter and

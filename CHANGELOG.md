@@ -2,6 +2,25 @@
 
 Release notes for the Datarails Finance OS plugin for Claude.
 
+## [3.11.0] — 2026-11-29
+
+### Changed
+
+- **Claude adds the Datarails link sheet only when you ask for a Datarails action.** The
+  Datarails add-in talks to Claude through a hidden sheet in your workbook. Claude now adds
+  that sheet itself, the first time you ask for a Datarails action on the workbook, such as a
+  refresh, a drill-down or inserting a DR function. Checking whether you are in Excel no longer
+  adds it. If no Datarails add-in answers, Claude leaves the empty hidden sheet in place and
+  tells you what to check: that you're signed in to Datarails in the add-in, and that the
+  Datarails agent feature is enabled for your organization. This prepares for add-in releases
+  that stop adding the sheet to every workbook they open.
+
+- **Claude Code asks before the plugin uses a tool.** The plugin's skills no longer
+  pre-approve tools beyond reading files. The first time a skill needs the Datarails
+  connector, Python to build a workbook, a file write or a step in Excel, Claude Code asks you,
+  and you can allow it for the rest of the session or always. What the skills can do is
+  unchanged.
+
 ## [3.7.5] — 2026-10-25
 This release is about financial statements in the Datarails look: balance
 sheets and cash flow statements join the P&L, and reports built in a Datarails
