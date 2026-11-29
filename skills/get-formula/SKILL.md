@@ -603,7 +603,7 @@ Apply a preset in this order, and do not report until all five are done:
    then the **Layout hygiene** rules in that file: group labels centred across their block
    (Center Across Selection, not a merge), a scenario-row header on **every** column
    including Δ and % Δ, and **no helper columns on the report sheet**.
-5. **Logos** from `references/assets/`, at native size. **Both families have one** —
+5. **Logos** from the base64 under **Asset bytes** in `references/report-designs.md`, at native size. **Both families have one** —
    Ocean places two (a white mark on the navy band plus a footer), Genesis places one
    (the wordmark, in its *header*, and **not** Ocean's white mark, which is invisible on
    Genesis's light canvas). Never scale them — a stretched logo was a specific user
@@ -859,9 +859,9 @@ img.left = ...; img.top = ...;              // over the anchor cell
 ```
 
 **Getting the bytes.** Reading a PNG with the file tools yields an image, not base64, so
-the preset file carries each asset **inline as base64** — copy it from there. The files
-under `references/assets/` are the same bytes for file-mode builds, where openpyxl reads
-them from disk directly.
+the preset file carries each asset **inline as base64** — copy it from there. File-mode
+builds decode the same base64 and give openpyxl the bytes:
+`Image(io.BytesIO(base64.b64decode(B64)))` from `openpyxl.drawing.image`.
 
 If the Excel surface has no `shapes` API, say the logo could not be inserted — do not
 substitute a stretched one, a text stand-in, or silence.

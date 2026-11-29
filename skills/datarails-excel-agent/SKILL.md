@@ -12,8 +12,6 @@ description: |
   workbook is open; use THIS skill only to act on the open workbook. Trigger
   phrases: "refresh", "recalculate", "update the numbers", "drill into this",
   "what's behind this cell", "add a function", "DR.GET", "publish", "submit".
-addinSchemaVersion: "1.0"
-matchedAddinVersions: ">=2025.9.0"
 user-invocable: true
 allowed-tools:
   - Read
