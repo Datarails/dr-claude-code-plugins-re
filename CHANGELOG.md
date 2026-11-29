@@ -2,6 +2,15 @@
 
 Release notes for the Datarails Finance OS plugin for Claude.
 
+## [3.11.1] — 2026-11-29
+
+### Changed
+
+- **Packaging updates for the Claude plugin directory.** Two report logos are now carried
+  inside the plugin's instructions instead of as separate image files, and the plugin's
+  skill descriptions drop internal-only settings. Nothing changes in what the skills do or
+  how reports look.
+
 ## [3.11.0] — 2026-11-29
 
 ### Changed
