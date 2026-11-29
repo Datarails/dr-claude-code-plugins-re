@@ -17,8 +17,6 @@ matchedAddinVersions: ">=2025.9.0"
 user-invocable: true
 allowed-tools:
   - Read
-  - execute_office_js
-  - mcp__datarails-finance-os__list_xl_functions
 ---
 
 # Datarails Excel Agent — bootstrap
@@ -72,6 +70,111 @@ Sheet `__dr_agent` (very-hidden). Reference cells **by defined name**, never by 
 | `dr_agent_status` | C2..C_max | `queued` → `running` → `progress*` → `done\|failed\|cancelled`. |
 | `dr_agent_listener_heartbeat` | H1 | Listener liveness (JSON; stamped ~every 2 s while a request is in flight on THIS workbook, blanked when the listener goes idle). **May be absent** (older add-in) **or present-but-empty** (an idle listener, on COM and Flex alike) — see below. |
 
+## Opening the bridge — only for a workbook action the user asked for
+
+The add-in does not add `__dr_agent` to workbooks on its own: a hidden sheet in every file the
+user opens gave them save prompts and sheets they never asked for. **You create the bare sheet,
+and only when the user asks for a Datarails action on this workbook**: refresh, drill-down,
+insert a DR function or dynamic range, evaluate or read a DR cell, publish, connect, or submit.
+The add-in sees the sheet on its next poll and adds the names and counters.
+
+**Detection never creates the sheet.** A check for Excel context (`excel-context` guard, a
+skill's routing preamble) that finds no `__dr_agent` sheet reports "no Excel context" and stops
+there. It does not run `openBridge`, and it does not show the stalled-listener message.
+
+**Spend as few calls as you can.** The add-in lays the sheet out well under a second after it
+appears, but each `execute_office_js` call costs seconds. So never spend a call on a check
+alone: run each check together with the step that follows it, in the same call.
+
+Run `openBridge` before the liveness check and before the first send of a workbook action. When
+it returns `ready`, run `checkListenerAlive` in the same call.
+
+```js
+// Returns { state, openedAt }. state: "ready" (sheet laid out, go on), "opening" (check it
+// in your next call), or "blocked" (a sheet cannot be added to this workbook).
+// isNullObject is set by sync() and is not loadable: load a real property, then read it.
+async function openBridge(ctx) {
+  const wb = ctx.workbook;
+  const openedAt = Date.now();
+  const sheet = wb.worksheets.getItemOrNullObject("__dr_agent");
+  sheet.load("name"); await ctx.sync();
+  if (!sheet.isNullObject) return { state: (await bridgeReady(ctx)).ready ? "ready" : "opening", openedAt };
+  try {
+    const created = wb.worksheets.add("__dr_agent");
+    created.visibility = Excel.SheetVisibility.veryHidden;   // never visible to the user
+    await ctx.sync();
+  } catch (e) {
+    // Lost a race with another writer, the structure is protected, or the visibility
+    // write failed after the add. Only a sheet that is missing now means blocked.
+  }
+  const again = wb.worksheets.getItemOrNullObject("__dr_agent");
+  again.load("name, visibility"); await ctx.sync();
+  if (again.isNullObject) return { state: "blocked", openedAt };
+  if (again.visibility !== Excel.SheetVisibility.veryHidden) {
+    again.visibility = Excel.SheetVisibility.veryHidden; await ctx.sync();
+  }
+  return { state: "opening", openedAt };
+}
+
+// ready:    the add-in finished the layout. It writes the dr_agent_meta stamp last, so a name
+//           that exists is not enough: it may read #REF! or the layout may be half done.
+// progress: the layout has started. A dr_agent_* name points at the sheet, or the sheet has content.
+const BRIDGE_NAMES = ["dr_agent_meta", "dr_agent_next", "dr_agent_seq", "dr_agent_cancel_seq",
+  "dr_agent_inbox", "dr_agent_outbox", "dr_agent_status", "dr_agent_listener_heartbeat"];
+async function bridgeReady(ctx) {
+  const wb = ctx.workbook;
+  const sheet = wb.worksheets.getItemOrNullObject("__dr_agent");
+  const names = BRIDGE_NAMES.map((n) => wb.names.getItemOrNullObject(n));
+  sheet.load("name"); names.forEach((n) => n.load("name, formula")); await ctx.sync();
+  if (sheet.isNullObject) return { ready: false, progress: false };
+  const onSheet = names.filter((n) => !n.isNullObject && String(n.formula).includes("__dr_agent"));
+  const used = sheet.getUsedRangeOrNullObject(true); used.load("address");
+  const meta = onSheet.find((n) => n.name === "dr_agent_meta");
+  const cell = meta ? meta.getRange() : null;
+  if (cell) cell.load("values");
+  await ctx.sync();
+  const v = cell ? cell.values[0][0] : "";
+  const ready = v !== "" && v !== null && v !== undefined;
+  return { ready, progress: ready || onSheet.length > 0 || !used.isNullObject };
+}
+```
+
+| `openBridge` result | Do |
+|---|---|
+| `ready` | Go on to the liveness check, in the same call. |
+| `opening` | Keep `openedAt`. In your **next** call, run the check below. Do not spend a call that only waits. |
+| `blocked` | This workbook cannot hold the bridge (its structure is protected). Tell the user the Datarails action cannot run in this workbook until the structure is unprotected. Send no bridge command, including the §5 fallback. |
+
+**The next call after `opening`** checks readiness and liveness together. Put the `openedAt`
+value from `openBridge` in `OPENED_AT`:
+
+```js
+const OPENED_AT = 0;                        // ← openedAt returned by openBridge
+const b = await bridgeReady(ctx);
+const elapsedMs = Date.now() - OPENED_AT;
+if (!b.ready) return { ready: false, progress: b.progress, elapsedMs };
+return { ready: true, elapsedMs, listener: await checkListenerAlive(ctx) };
+```
+
+| Result | Do |
+|---|---|
+| `ready: true` | Apply the liveness table's "Before sending" column to `listener.state`. If it says proceed, this same call may go on to write the §4 `agent.get_skill` request (the §2 body), which saves another call. |
+| `ready: false`, `progress: true`, `elapsedMs` under ~15 000 | The add-in is laying the sheet out. Run the same check in your next call. On Excel for the web this can take several seconds. |
+| `ready: false`, `progress: false`, `elapsedMs` under ~8 000 | The add-in has not started yet. Run the same check in your next call. ~8 s covers the desktop add-in's 5 s retry after a failed first attempt. |
+| Anything else | No Datarails add-in is laying out this workbook. Show the no-add-in message below. |
+
+**No add-in responded: leave the sheet in place.** Never delete `__dr_agent`. The empty
+very-hidden sheet costs the user nothing, and an add-in that starts later lays it out. Deleting
+it and creating it again breaks an add-in that served this workbook earlier in the session,
+because the add-in keeps its state for the workbook until the workbook closes. Tell the user
+verbatim, then retry once they confirm (run `openBridge` again):
+
+> *"No Datarails add-in responded in this workbook, so I couldn't run the Datarails action.
+> Make sure you're signed in to Datarails in the add-in, and that the Datarails agent feature
+> is enabled for your organization. In Excel for the web, reopen the Datarails task pane; on
+> desktop, make sure the Datarails add-in is enabled and that Excel isn't waiting on a dialog.
+> Then tell me and I'll retry."*
+
 ## Listener liveness — check BEFORE you wait
 
 The add-in's bridge listener can stop draining the bridge mid-session — on Excel for the web the
@@ -93,7 +196,7 @@ and Flex:
 //   "alive"       → stamped within the last 6 s → healthy.
 async function checkListenerAlive(ctx) {
   const hb = ctx.workbook.names.getItemOrNullObject("dr_agent_listener_heartbeat");
-  hb.load("isNullObject"); await ctx.sync();
+  hb.load("name"); await ctx.sync();                 // isNullObject is not loadable
   if (hb.isNullObject) return { state: "unsupported" };
   const rng = hb.getRange(); rng.load("values"); await ctx.sync();
   const raw = rng.values[0][0];
@@ -118,7 +221,7 @@ async function checkListenerAlive(ctx) {
 | `state` | Before sending | Re-checked while a row is still `queued`/empty past ~6 s |
 |---|---|---|
 | `alive` | Proceed. | Listener alive but busy — **keep waiting** (see §3: never abort on wall clock). |
-| `unstamped` | **Proceed** — do NOT block. Normal for an idle listener on either add-in; the first send starts the heartbeat. | **Still `unstamped` → STOP.** A running listener stamps within ~2 s of picking up work, so 6 s unstamped means nothing is draining the bridge. Surface the stalled-listener message. |
+| `unstamped` | **Proceed** — do NOT block. Normal for an idle listener on either add-in; the first send starts the heartbeat. | **Still `unstamped` → STOP.** A running listener stamps within ~2 s of picking up work, so 6 s unstamped means nothing is draining the bridge. Surface the stalled-listener message. Exception: on the first send after the workbook was opened, resend once (§3) before you stop. |
 | `stale` | **STOP** — do not send, do not wait. Surface the stalled-listener message. | **STOP** — surface the stalled-listener message. |
 | `unsupported` | Proceed with the legacy §3 waits (no regression on older add-ins). | No liveness signal exists — fall through to the §5 no-pickup rule (~10 s → fallback catalog). |
 
@@ -145,7 +248,7 @@ await Excel.run(async (ctx) => {
   // dr_agent_seq is COM-only — getItemOrNullObject so a Flex-fresh workbook (no F1)
   // does NOT throw ItemNotFound on the first send.
   const seqName   = wb.names.getItemOrNullObject("dr_agent_seq");
-  nextRange.load("values"); seqName.load("isNullObject");
+  nextRange.load("values"); seqName.load("name");
   await ctx.sync();
 
   const k = nextRange.values[0][0] || 2;
@@ -181,10 +284,24 @@ Poll `dr_agent_outbox` row `k-2` until the envelope has `final: true`.
 
 | Status | Action |
 |---|---|
-| (empty) / `queued` | Wait — but if it persists past ~6 s, re-run `checkListenerAlive` and apply the right-hand column of the liveness table above: `alive` → keep waiting; `stale` **or still** `unstamped` → nothing is draining the bridge, STOP and surface the stalled-listener message; `unsupported` → no signal, fall through to the §5 no-pickup rule. |
+| (empty) / `queued` | Wait — but if it persists past ~6 s, re-run `checkListenerAlive` and apply the right-hand column of the liveness table above: `alive` → keep waiting; `stale` **or still** `unstamped` → nothing is draining the bridge, STOP and surface the stalled-listener message; `unsupported` → no signal, fall through to the §5 no-pickup rule. On the first send after the workbook was opened, resend once (below) before you stop or fall back. |
 | `running` / `progress` | **Wait indefinitely** — never abort on wall clock (a refresh can take 30–120 s). Do NOT re-check liveness here: the listener may be single-threaded inside a long command, so a stale heartbeat while `running` is expected, not a detach. |
 | `done` / `failed` / `cancelled` | Terminal — read `data` / `errorCode`, stop |
 | `cancel-requested` | Treat as `running`, keep waiting |
+
+**First send after the workbook was opened — resend once.** This applies to the first send
+in this conversation when `openBridge` returned `ready` at once (the laid-out sheet was saved in
+the file), and to the first send after the user reopened the workbook or the task pane. A stamp
+saved in the file means the sheet was laid out once, not that this session's listener is running
+yet. When the add-in starts, it settles the rows written before it started without running
+them, so a request written in that gap is silently dropped. If that first row is still
+empty/`queued` at the ~6 s check, write the same request again on a new row with a **new**
+`requestId` (§2), then apply the rules above to the new row. Resend only once, and only a
+read-only command: a late pickup of both rows then does no harm. **Never resend a mutating
+command.** If the first send after a reopen would be mutating (the manual is already cached),
+first send `agent.get_skill` as a read-only warm-up (ignore its content; this is the one
+allowed re-fetch), apply this resend rule to it, and send the mutating command only after the
+warm-up reaches a terminal status.
 
 **Cancel:** write `cancel-requested` into the status cell **and** increment
 `dr_agent_cancel_seq` (G1) in the same `Excel.run`. (Or send `agent.cancel_request` with the
@@ -210,13 +327,15 @@ Before running any workbook command in a session, **fetch the manual**:
    lists exactly the commands this add-in build supports, with params and which are mutating.
 4. State it in your first user-facing status line, e.g.
    `skill: dynamic v{data.contentVersion} (add-in {data.addinVersion})`.
-5. Do **not** re-fetch within a session.
+5. Do **not** re-fetch within a session (except the §3 warm-up after a reopen).
 
 ## 5. Fallback (older add-in / COM desktop / no bridge)
 
 Use the fallback when `agent.get_skill` returns `{"status":"failed","errorCode":"unknown_command"}`
-(add-in predates dynamic skill, incl. COM desktop), the bridge sheet is absent, or no row is
-picked up after ~10 s. State `skill: bootstrap-fallback (<reason>)`, then use this compact
+(add-in predates dynamic skill, incl. COM desktop), or no row is picked up after ~10 s (on the first send after the workbook was opened, counted
+from the §3 resend). A bridge
+that could not be opened (`blocked`, or no add-in set it up) is not a fallback case: no command
+can be sent at all. State `skill: bootstrap-fallback (<reason>)`, then use this compact
 catalog. Read `response.data.*` on every command; **cite `data.sources[]` for every figure**
 (exception: the drill commands return no `data` at all — see §6).
 
@@ -224,7 +343,7 @@ catalog. Read `response.data.*` on every command; **cite `data.sources[]` for ev
 > anything** — the error names the param the add-in wants. If §4 fetched a manual, take the param
 > name from its catalog row, which outranks this table. In fallback there is no manual, so retry
 > from the row below. Treat the command as broken only after that retry fails
-> (`CLAUDE.md` § Excel Context Contract).
+> (Excel Context Contract, `skills/excel-context/references/excel-context-contract.md`).
 
 | commandId | Params | Timeout |
 |---|---|---|

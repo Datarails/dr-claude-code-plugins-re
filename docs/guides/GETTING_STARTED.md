@@ -264,7 +264,6 @@ You're up and running. Here's where to go from here:
 |----------|----------|
 | Full skill reference | [README.md](../../README.md) |
 | Setup & troubleshooting | [SETUP.md](../../SETUP.md) |
-| Plugin architecture | [CLAUDE.md](../../CLAUDE.md) |
 
 ---
 

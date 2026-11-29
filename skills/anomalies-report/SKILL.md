@@ -3,29 +3,7 @@ name: dr-anomalies-report
 description: Detect data anomalies and generate a comprehensive data-quality Excel WORKBOOK from Finance OS tables, computed over the table's ALL-TIME history (use the anomalies skill for a chat-only answer scoped to the latest fiscal year — the two baselines differ by design, so counts won't match). The MCP tools return baseline aggregates only; this skill derives findings, severity buckets, and the Data Quality Score client-side, then writes a multi-sheet workbook. Self-contained — pass --table-id to target a table directly, or it discovers the financials table on its own; no profile or setup step required.
 user-invocable: true
 allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
-  - mcp__datarails-finance-os__profile_numeric_fields
-  - mcp__datarails-finance-os__profile_categorical_fields
-  - mcp__datarails-finance-os__list_business_metrics
-  - Write
   - Read
-  - Bash
 argument-hint: "[--table-id <id>] [--severity <level>] [--output <file>]"
 ---
 
@@ -48,10 +26,16 @@ table. Works with any table — no pre-configuration required.
 Before any data pull, establish whether this skill is running in a **live Excel context**
 (Claude for Excel with the Datarails Add-In loaded) and route accordingly.
 
-**Detect — never infer from the user's wording.** A sheet list containing `__dr_agent`
-means the add-in is loaded. Confirm with the `agent.get_session` probe, which you run by
-executing Office.js through the `execute_office_js` tool (see the Excel Context Contract
-in CLAUDE.md, §Transport) — it is not an MCP tool and has no MCP equivalent.
+**Detect — never infer from the user's wording.** Two questions, answered separately.
+**Are you in Claude for Excel?** Yes when the `execute_office_js` tool is available. That
+alone decides the file question below, whether or not the bridge is open. **Is the bridge
+open?** A sheet list without `__dr_agent` means not yet: the add-in creates nothing on its
+own, and detection must never create the sheet. It is created only when the user asks for
+a Datarails action on the workbook (`datarails-excel-agent`, "Opening the bridge"). A sheet
+list with it means the bridge was opened here at some point, not that an add-in is running
+now (a sheet no add-in answered stays in place). Confirm with the `agent.get_session` probe, which you run by
+executing Office.js through the `execute_office_js` tool (see the Excel Context Contract,
+`skills/excel-context/references/excel-context-contract.md`, Transport) — it is not an MCP tool and has no MCP equivalent.
 **A failed probe is a normal detection result**, not an error: it means "no bridge here",
 which is the expected outcome in Claude Code. Do not surface it, do not retry it, and do
 not apply this skill's connection-error or Connectors-UI guidance to it — that guidance is
@@ -74,7 +58,8 @@ sign-in is needed.
   returns, publish, submit — always the add-in bridge. Never a native Excel recalc
   (`calculate()`, F9): it does not pull Datarails data and silently yields stale values.
 
-**In a live Excel context this skill cannot produce its file deliverable.** Its generation
+**In Claude for Excel this skill cannot produce its file deliverable**, even when the bridge
+is not open yet. Its generation
 steps depend on the `Bash` tool, which that surface does not provide. Say so plainly and
 offer the real alternatives — a scoped answer in chat, or re-running this skill from
 Claude Code where file output works. Never improvise another route to a file, never hand

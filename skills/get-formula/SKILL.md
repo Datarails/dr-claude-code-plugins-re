@@ -3,32 +3,7 @@ name: dr-get-formula
 description: Generate Excel workbooks with DR.GET formulas that pull live financial data from Datarails. Creates P&L templates, budget models, and variance reports with validated dimension values. Asks which account level to cut the P&L at and which design to use before building. Self-contained — discovers the client's financials table and fields on its own, no profile or setup step required.
 user-invocable: true
 allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
-  - mcp__datarails-finance-os__list_business_metrics
-  - mcp__datarails-finance-os__list_xl_functions
-  - AskUserQuestion
-  - Write
   - Read
-  - Bash
-  - execute_office_js
-  - set_cell_range
-  - get_cell_ranges
 argument-hint: "[--type summary|detail|budget|variance|balance-sheet|cash-flow] [--year <YYYY>] [--level <field>] [--design datarails-templates|datarails-default|plain|<sheet>] [--output <file>] [--file]"
 ---
 
@@ -172,7 +147,7 @@ Before discovery, before any data pull, decide where the workbook is going to be
 written. Run the `agent.get_session` probe through the bridge. **`agent.get_session`
 is not an MCP tool** — you run it by executing Office.js via the `execute_office_js`
 tool to write the request to the `__dr_agent` sheet and read the response (see the
-Excel Context Contract in CLAUDE.md, §Transport). Do **not** call the
+Excel Context Contract in `skills/excel-context/references/excel-context-contract.md`, Transport). Do **not** call the
 `datarails-finance-os` MCP connector for this, and **never infer bridge availability from
 the user's wording** — only the probe establishes Excel context. Their wording does decide
 one thing, below: whether they asked for a file.
@@ -212,10 +187,17 @@ the two real options: write the report into the open workbook instead (in-sheet 
 re-run the skill from Claude Code where file output works. Do **not** quietly downgrade to
 in-sheet mode, and do **not** produce a partial or fake file.
 
-> **A sheet list containing `__dr_agent` means the add-in is loaded and in-sheet mode
-> is the expected path.** It is a strong signal, not a substitute for the probe — still
-> run `agent.get_session`, because only the probe distinguishes a live listener from a
-> bridge sheet left behind in a saved file.
+> **A sheet list containing `__dr_agent` means the bridge was opened in this workbook and
+> in-sheet mode is the expected path.** It is a strong signal, not a substitute for the
+> probe — still run `agent.get_session`, because only the probe distinguishes a live
+> listener from a bridge sheet left behind in a saved file, or left in place when no add-in
+> answered.
+>
+> **No `__dr_agent` sheet, `execute_office_js` available, and no file asked for:** the
+> add-in creates the sheet only on first use, so writing DR formulas into this workbook is
+> that first use. Run `datarails-excel-agent`'s "Opening the bridge" step before the probe.
+> `ready` → probe as above. `blocked` or never set up → the add-in is not running here,
+> which is a failed probe.
 
 **In-sheet mode changes three things**, and each has bitten before:
 
@@ -433,7 +415,7 @@ registry = {
 Discovery is done and nothing has been written yet. Two choices shape the whole
 deliverable, and both have historically been made silently on the user's behalf.
 **Ask them together, in one `ask_user_question` turn, then build** — the same
-clarifying-turn discipline `CLAUDE.md` mandates for grid layout, and for the same reason:
+clarifying-turn discipline the Excel Context Contract mandates for grid layout, and for the same reason:
 both are decided before a cell is written because changing either afterwards means
 rebuilding, not reformatting. One turn, not two round trips.
 

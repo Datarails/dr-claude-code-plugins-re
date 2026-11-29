@@ -616,7 +616,7 @@ output look Datarails-native rather than merely similar.
   re-dates the whole report. If you write literal serials instead, **say so** — the user
   loses the single-cell repoint these templates are built around.
 - **Variance layout** is `value │ value │ (spacer) │ Δ │ % Δ`, Δ columns at the right of
-  each block — the side-by-side shape `CLAUDE.md` mandates for multi-period grids.
+  each block — the side-by-side shape the Excel Context Contract mandates for multi-period grids.
 - **`IFERROR(…,"NA")` wraps calculated cells** — subtotals, Δ, % Δ, margins — so a gap
   reads as `NA` rather than `#DIV/0!`. **DR.GET cells stay bare**, exactly as the DR.GET
   authoring contract requires. The source templates do this too, so matching the design

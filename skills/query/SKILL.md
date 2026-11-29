@@ -2,24 +2,6 @@
 name: dr-query
 description: Query Datarails Finance OS tables with filters. Fetch specific records or page through rows for investigation. The filter API supports value-list AND advanced operators — comparisons, ranges, text matching, null checks, and date ranges all work.
 user-invocable: true
-allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
 argument-hint: "<table or alias> [filter_expression] [--sample] [--limit N]"
 ---
 

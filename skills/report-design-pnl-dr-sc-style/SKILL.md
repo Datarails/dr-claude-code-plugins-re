@@ -5,7 +5,6 @@ user-invocable: false
 disable-model-invocation: false
 allowed-tools:
   - Read
-  - execute_office_js
 ---
 
 # P&L EBITDA - DR SC Style — build specs

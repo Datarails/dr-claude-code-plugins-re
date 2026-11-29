@@ -3,26 +3,7 @@ name: dr-expense-analysis
 description: Top expense categories, monthly expense trends, and concentration analysis from real aggregated data. Self-contained — discovers the client's financials table and fields itself, no profile or setup step required.
 user-invocable: true
 allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
-  - mcp__datarails-finance-os__list_business_metrics
   - Read
-  - Write
 argument-hint: "[--scenario <name>] [--year <YYYY>] [--breakdown <l1|l2>]"
 ---
 

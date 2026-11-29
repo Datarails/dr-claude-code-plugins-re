@@ -14,7 +14,6 @@ description: |
 user-invocable: false
 allowed-tools:
   - Read
-  - execute_office_js
 argument-hint: "[guard|refresh|refresh-after-insert|drilldown] [--cells \"Sheet1!A1,Sheet1!B2\"] [--rows \"<label> Δ$X (Y%),...\"] [--enrichment-mode]"
 ---
 
@@ -111,7 +110,12 @@ Excel context is **active** if and only if `agent.get_session` succeeds (per the
 open"). The authoritative check is the live probe.
 
 - `agent.get_session` returns successfully → Excel context **active**
-- Any error, tool-not-found, or bridge sheet missing → Excel context **absent**
+- No `__dr_agent` sheet in the workbook → the bridge is **not opened yet**. Detection never
+  creates the sheet: it is created only when the user asks for a Datarails action on the
+  workbook (`datarails-excel-agent`, "Opening the bridge"). Report it silently, with no
+  stalled-listener message. If `execute_office_js` is available you are still in Claude for
+  Excel, so file output is not possible (guard step 2).
+- Any error or tool-not-found → Excel context **absent**
 
 ---
 
@@ -122,13 +126,20 @@ analysis on disconnected workbooks.
 
 ### Steps
 
-1. **Probe** — call `agent.get_session` (per `datarails-excel-agent` skill §2/§3).
+1. **Probe** — if the workbook has no `__dr_agent` sheet, the bridge is not open: go to step 2
+   without creating it. Otherwise call `agent.get_session` (per `datarails-excel-agent` skill §2/§3).
 
-2. **On failure** (any error, tool unavailable):
+2. **On failure** (no bridge sheet, any error, tool unavailable):
    - Excel context is absent.
    - Return `excel_context: false` to the calling skill.
-   - The calling skill must fall back to file-output mode (generate `.xlsx` /
-     `.pptx`). Do not proceed to `refresh` or `drilldown` modes.
+   - **No `execute_office_js` tool** (Claude Code): the calling skill falls back to
+     file-output mode (generate `.xlsx` / `.pptx`).
+   - **`execute_office_js` is available** (Claude for Excel, bridge not opened yet): there
+     is no file output on this surface. Also return `surface: "claude_for_excel"`. The
+     calling skill answers in chat, or says plainly that it cannot produce its file here.
+     It never attempts a file. If the user asked for a Datarails action on the workbook,
+     that request opens the bridge (`datarails-excel-agent`, "Opening the bridge").
+   - Do not proceed to `refresh` or `drilldown` modes.
    - Do not call `connect_file`.
 
 3. **On success** — read `isLoggedIn` (Flex transport) or treat COM as
@@ -171,7 +182,7 @@ All other commands — including `refresh_ribbon`, `add_function_by_id`,
 > unavailable because the workbook is unconnected. A **successful** drill returns
 > `data: null` and writes a worksheet, so an empty reply is not failure — see
 > `datarails-excel-agent` §6. Never report a drill failure you have not probed — see
-> `CLAUDE.md`'s Excel Context Contract.
+> the Excel Context Contract (`skills/excel-context/references/excel-context-contract.md`).
 
 **Before calling the command in the table above (COM only)**, check
 `isConnected` from `agent.get_session`. If the field is present and `false`, ask:

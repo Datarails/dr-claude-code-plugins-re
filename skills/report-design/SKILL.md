@@ -5,7 +5,6 @@ user-invocable: false
 disable-model-invocation: false
 allowed-tools:
   - Read
-  - execute_office_js
 ---
 
 # Datarails report design — router

@@ -3,28 +3,7 @@ name: dr-forecast-variance
 description: Analyze budget vs forecast vs actual variances. Compares multi-scenario financial data for planning and performance review.
 user-invocable: true
 allowed-tools:
-  - mcp__datarails-finance-os__list_data_models
-  - mcp__datarails-finance-os__list_aliased_fields
-  - mcp__datarails-finance-os__get_fields_by_id
-  - mcp__datarails-finance-os__get_data_by_alias
-  - mcp__datarails-finance-os__get_data_by_id
-  - mcp__datarails-finance-os__start_aggregation_by_alias
-  - mcp__datarails-finance-os__get_aggregation_result_by_alias
-  - mcp__datarails-finance-os__get_aggregated_data_by_alias
-  - mcp__datarails-finance-os__start_aggregation_by_id
-  - mcp__datarails-finance-os__get_aggregation_result_by_id
-  - mcp__datarails-finance-os__get_aggregated_data_by_id
-  - mcp__datarails-finance-os__start_distinct_values_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_result_by_alias
-  - mcp__datarails-finance-os__get_distinct_values_by_alias
-  - mcp__datarails-finance-os__start_distinct_values_by_id
-  - mcp__datarails-finance-os__get_distinct_values_result_by_id
-  - mcp__datarails-finance-os__get_distinct_values_by_id
-  - mcp__datarails-finance-os__list_business_metrics
-  - Write
   - Read
-  - Bash
-  - execute_office_js
 argument-hint: "--year <YYYY> [--scenarios <list>] [--period <YYYY-MM>] [--output-xlsx <file>] [--output-pptx <file>]"
 ---
 
@@ -55,7 +34,7 @@ When this skill is invoked from within **Claude in Excel** (the task pane add-in
 Before any data pull or schema discovery, run the `agent.get_session` probe through the
 bridge. **`agent.get_session` is not an MCP tool** — you run it by executing Office.js via
 the `execute_office_js` tool to write the request to the `__dr_agent` sheet and read the
-response (see the Excel Context Contract in CLAUDE.md, §Transport). Do **not** call the
+response (see the Excel Context Contract in `skills/excel-context/references/excel-context-contract.md`, Transport). Do **not** call the
 `datarails-finance-os` MCP connector for this.
 
 - **Probe fails** (no `execute_office_js` / Office.js tool, or no bridge sheet) → not in Excel context. Fall back to file-output mode. Stop here.
@@ -560,7 +539,7 @@ Works with:
 - `/dr-insights` - Contextual trend analysis
 - `/dr-reconcile` - Validate scenario consistency
 - `/dr-dashboard` - Current performance view
-- **Excel Add-In bridge** - In Excel context (see the Excel Context Contract in CLAUDE.md for exact params/timeouts):
+- **Excel Add-In bridge** - In Excel context (see the Excel Context Contract in `skills/excel-context/references/excel-context-contract.md` for exact params/timeouts):
   - `agent.get_session` — verify Excel context + login state (Step 0)
   - `connect_file` — connect workbook; **only** needed for `create_dynamic_range` (**not** for `drilldown_*` — that works unconnected), confirm with user first
   - `refresh_ribbon` — refresh stale data before pulling (`timeoutMs: 600000`); ask once per session
