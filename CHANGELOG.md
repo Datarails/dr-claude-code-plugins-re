@@ -2,8 +2,14 @@
 
 Release notes for the Datarails Finance OS plugin for Claude.
 
-## [3.11.3] — 2026-12-01
+## [3.11.4] — 2026-12-01
 
+### Changed
+
+- **The formula-workbook skill is organised into smaller files.** Building statements, designs and
+  workbooks works the same way; the detailed steps are now read when they are needed.
+
+## [3.11.3] — 2026-12-01
 ### Changed
 
 - **Report designs: Ocean and Genesis are offered by name again.** When you build a statement,
