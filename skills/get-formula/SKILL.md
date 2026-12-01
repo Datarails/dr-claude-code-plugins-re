@@ -4,7 +4,7 @@ description: Generate Excel workbooks with DR.GET formulas that pull live financ
 user-invocable: true
 allowed-tools:
   - Read
-argument-hint: "[--type summary|detail|budget|variance|balance-sheet|cash-flow] [--year <YYYY>] [--level <field>] [--design datarails-templates|datarails-default|plain|<sheet>] [--output <file>] [--file]"
+argument-hint: "[--type summary|detail|budget|variance|balance-sheet|cash-flow] [--year <YYYY>] [--level <field>] [--design datarails-default|ocean|ocean-bs|ocean-cf|ocean-summary|ocean-ebitda|genesis|genesis-bva|plain|<sheet>] [--output <file>] [--file]"
 ---
 
 # DR.GET Formula Workbook Generator
@@ -34,7 +34,7 @@ Generate Excel workbooks containing DR.GET formulas that pull live financial dat
 | `--output <file>` | Output file path. **Passing it requests file mode** — it is never ignored | `tmp/DR_GET_<type>_<YEAR>.xlsx` |
 | `--file` | Request file mode explicitly, without naming a path | Auto-detect (Step 0) |
 | `--level <field>` | Account-hierarchy field that drives one P&L row each. Passing it **skips the row-axis half of Step 6.5** | The discovered `<account_l1_5_field>` |
-| `--design <preset>` | `datarails-templates` (the official Datarails templates, loaded through `report-design`), `datarails-default`, `plain`, or the name of a sheet **in the open workbook** to mirror. Passing it **skips the design half of Step 6.5**. Legacy presets (`ocean*`, `genesis*`) are accepted only when passed explicitly and are never offered | Ask (Step 6.5) |
+| `--design <preset>` | `datarails-default`, `ocean` (variants: `ocean-bs`, `ocean-cf`, `ocean-summary`, `ocean-ebitda`), `genesis` (variant: `genesis-bva`), `plain`, or the name of a sheet **in the open workbook** to mirror. Passing it **skips the design half of Step 6.5** | Ask (Step 6.5) |
 
 ## Adapting to the client's environment
 
@@ -477,12 +477,13 @@ uses `<row_level_field>`, not `<account_l1_5_field>`.
 ```
 And how should it look?
 
-  1. Datarails template   — the official Datarails report templates (P&L, balance sheet,
-                            cash flow, financial statement summary): exact layout, colours
-                            and logo
-  2. Datarails default    — the current Datarails brand styling (navy banner, Poppins)
-  3. Match a sheet in this workbook — name it and I'll mirror its formatting
-  4. Plain                — values and number formats only
+  1. Datarails default  — the current Datarails brand styling (navy banner, Poppins)
+  2. Ocean style        — the Datarails template look: quiet printed statement,
+                          hairline gutters, small grey type, K-suffixed thousands
+  3. Genesis style      — the Datarails template look: navy title bar on a grey page
+                          canvas, blue bold subtotals, management-pack style
+  4. Match a sheet in this workbook — name it and I'll mirror its formatting
+  5. Plain              — values and number formats only
 ```
 
 **This skill builds all three statements.** `--type summary` / `detail` / `budget` /
@@ -491,27 +492,32 @@ And how should it look?
 statement and label it as another** — if a statement's required dimensions are missing
 from the org's schema, say so and stop.
 
-**Offer the official Datarails templates first, by that name.** Which template applies follows from what is being built: a P&L, a balance sheet, a cash flow, a one-screen statement summary or KPI cards. Choose it from the report type and say which you used. Most people do not know the library exists, so "one of our standard Datarails templates" is a better opening than a question about styling.
+**Offer Ocean and Genesis by name; pick the *variant* yourself.** Both are families of
+geometries sharing one formatting vocabulary, and which one applies follows from what is
+being built — `ocean` for a P&L, `ocean-bs` for a balance sheet, `ocean-cf` for cash flow,
+`ocean-summary` for a one-screen statement summary, `ocean-ebitda` for a wide-label EBITDA
+P&L; `genesis` for a P&L, `genesis-bva` **only** for an actual-vs-budget report. Do not make
+the user choose between near-identical names; choose the variant from the report type and
+say which you used.
 
-**Picking a Datarails template means its colours and logo, not a monochrome skeleton.** The banded header, fills, borders and logo *are* the look — apply them exactly as `report-design` specifies, and do not ship a stripped version and call it the template. If a facet genuinely cannot be applied on the surface (no `shapes` API for the logo, Poppins not installed), say which, rather than quietly omitting it.
+`genesis-bva` runs its headings and subtotals a point larger than `genesis` because it
+carries a KPI block under Total Revenue. Using it for a plain P&L looks subtly wrong —
+headings too large for a sheet with no KPI rows to balance them. **Default to `genesis`.**
 
-The older Ocean and Genesis looks (`references/report-designs.md`) are legacy: never offer them in the menu or by name; use them only when the user passes `--design ocean*` or `genesis*` explicitly.
+**Ocean and Genesis are the shipped Datarails Template Library designs**, extracted from
+the real template workbooks and committed as presets in
+**`references/report-designs.md`**. Read that file when either is chosen — it carries each
+family's formatting vocabulary, its geometries, and the conventions common to both. **Both
+looks vary across their own source sheets**, so neither is a single spec: take the base
+variant unless the report type calls for another. Offer them by name like this whenever a user asks for
+a report; most people do not know the library exists, and "one of our standard looks" is a
+better opening than a question about styling.
 
-**A Datarails template look in the open workbook → also load `report-design`.** The companion
-skill **`report-design`** is a router to self-contained template skills (the official DR SC Style set: P&L EBITDA, Balance Sheet, Cash Flow, Financial
-Statement Summary, KPIs for Dashboard), each carrying an exact,
-build-tested spec per sheet (every width, height, fill, border, logo as base64, conditional format).
-Invoke it **before writing the first cell**; it names the template skill to read for the request
-(`read_skill` in Claude for Excel, the Skill tool in Claude Code). **Never ask the user to attach or
-open a template file** — the specs are inside the plugin. Where a template skill and the preset below
-disagree on grid, fills, borders, widths, heights or logo placement, **the template skill wins**.
-`report-design` supplies design only — discovery, `<row_level_field>`, the DR.GET formulas and the
-refresh stay here. If it is unavailable, say so and fall back to the preset; do not guess the look.
-A look or statement with no template skill still uses the presets in `references/report-designs.md`.
+**Picking Ocean or Genesis means its colours and logo, not a monochrome skeleton.** The banded header, fills, borders and logo *are* the look — apply them exactly as `references/report-designs.md` specifies, and do not ship a stripped version and call it that look. If a facet genuinely cannot be applied on the surface (no `shapes` API for the logo, a font not installed), say which, rather than quietly omitting it.
 
 **Never ask the user to open, download, or fetch another file.** They are working in the
 file they have open, and the presets exist precisely so the design needs no external
-source. Options 1, 2 and 4 need nothing; option 3 reads a sheet **already in this
+source. Options 1–3 and 5 need nothing; option 4 reads a sheet **already in this
 workbook** via `execute_office_js` (see below). There is no sixth option that involves the
 user going and getting something — if a template is not one of the presets, say so and
 offer the closest one rather than sending them to the Template Library.
@@ -574,8 +580,7 @@ When generating Excel or PowerPoint files, apply Datarails brand styling:
 
 `references/report-designs.md` holds every preset — `datarails-default`, the `ocean`
 family, the `genesis` family, `plain` — each with its palette, band structure, geometry and
-formatting. (For a Datarails template look in the open workbook, the `report-design` template skills take
-precedence — see Step 6.5b — and their build traps apply on top of the order below.) **Read it when the chosen design is anything but `datarails-default`**, and
+formatting. **Read it when the chosen design is anything but `datarails-default`**, and
 apply one preset whole. Do not blend two, and do not carry a facet you did not read: half
 of Genesis over half of Ocean is neither.
 
@@ -683,8 +688,7 @@ fails, fix it and re-read before reporting.
 
 For a mirrored sheet, the same applies against the source sheet's own facets.
 
-When a `report-design` template skill supplied the spec, walk **its** checks as the read-back and read
-the properties back (font name on each merged anchor, border edges on one item row,
+Read the properties back (font name on each merged anchor, border edges on one item row,
 `columnWidth` in points) rather than trusting a screenshot.
 
 ### Phase 3: Workbook Generation
@@ -874,10 +878,8 @@ Then go to **Step 8-A** — the refresh is not optional and not a follow-up task
 Use Bash to run a Python script (inline or from file) that generates the workbook using openpyxl.
 
 Apply the preset chosen in Step 6.5b from `references/report-designs.md`, geometry
-included. File mode cannot offer option 3 (mirroring an open sheet — there is no open
+included. File mode cannot offer option 4 (mirroring an open sheet — there is no open
 workbook), so on a `--design <sheet>` request in file mode, say that and offer the presets.
-
-**File mode cannot build the official Datarails templates** (`--design datarails-templates`, option 1): their specs are applied to an open workbook through `execute_office_js`. On that request in file mode, say so and offer to build it in the open workbook; if the user wants a file anyway, use `datarails-default` and say that it is not the official template.
 
 **First line of workbook setup — before writing any formula:** add the defined name for
 `<value_function>` (`wb.defined_names.add(DefinedName("<value_function>",

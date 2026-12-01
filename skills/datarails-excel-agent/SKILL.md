@@ -404,7 +404,7 @@ For `drilldown_list` / `drilldown_by_pivot` / `drilldown_by_pivot_favorites_*`:
 - **No connection needed.** They run with `isConnected: false`. Never gate a drill on `isConnected`,
   and never tell the user a drill is blocked because the workbook is unconnected.
 
-- **Do not restyle the drill-down sheet.** A refresh re-renders it and resets cell formatting; row 1 belongs to the add-in. If the user wants a styled version, build it on a separate tab. For a chart on it, or any custom tab, load `report-design` (house style).
+- **Do not restyle the drill-down sheet.** A refresh re-renders it and resets cell formatting; row 1 belongs to the add-in. If the user wants a styled version, build it on a separate tab.
 
 A drill is mutating in effect and must be confirmed first — that protocol is `/dr-drilldown`
 Step 0. Do not restate it here.
