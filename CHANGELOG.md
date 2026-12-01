@@ -2,8 +2,20 @@
 
 Release notes for the Datarails Finance OS plugin for Claude.
 
-## [3.11.2] — 2026-12-01
+## [3.11.3] — 2026-12-01
 
+### Changed
+
+- **Report designs: Ocean and Genesis are offered by name again.** When you build a statement,
+  Claude offers Datarails default, Ocean, Genesis, a sheet already in your workbook to copy, or
+  plain values, as before.
+
+### Removed
+
+- **The official Datarails template designs (DR SC Style) are not in this version.** They will
+  return in a later release.
+
+## [3.11.2] — 2026-12-01
 ### Changed
 
 - **The report logos are stored as shorter lines.** Nothing changes in how reports look; the
