@@ -2,8 +2,14 @@
 
 Release notes for the Datarails Finance OS plugin for Claude.
 
-## [3.11.1] — 2026-11-29
+## [3.11.2] — 2026-12-01
 
+### Changed
+
+- **The report logos are stored as shorter lines.** Nothing changes in how reports look; the
+  logos are the same images.
+
+## [3.11.1] — 2026-11-29
 ### Changed
 
 - **Packaging updates for the Claude plugin directory.** Two report logos are now carried

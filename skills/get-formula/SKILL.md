@@ -859,7 +859,8 @@ img.left = ...; img.top = ...;              // over the anchor cell
 ```
 
 **Getting the bytes.** Reading a PNG with the file tools yields an image, not base64, so
-the preset file carries each asset **inline as base64** — copy it from there. File-mode
+the preset file carries each asset **inline as base64**, wrapped at 76 characters per line —
+copy it from there and **join the lines into one string** before `addImage`. File-mode
 builds decode the same base64 and give openpyxl the bytes:
 `Image(io.BytesIO(base64.b64decode(B64)))` from `openpyxl.drawing.image`.
 
