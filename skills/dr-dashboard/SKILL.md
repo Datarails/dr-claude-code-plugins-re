@@ -1,32 +1,16 @@
 ---
-name: dr-audit
-description: Generate an audit-support evidence package over FinanceOS data - completeness, reconciliation, mapping-integrity, and substantive-sample checks with a PDF report and Excel evidence workbook. Not a SOX certification - access-control, change-management, and IT-general-control evidence is out of scope.
+name: dr-dashboard
+description: Executive KPI dashboard — a ONE-MONTH metrics snapshot for the latest closed month (not real-time; the in-progress month is excluded) — Excel dashboard + single-slide PowerPoint one-pager. For a full-fiscal-year narrative deck use insights; for a year-long analysis workbook use intelligence; for a raw data export use extract.
 user-invocable: true
-allowed-tools:
-  - Read
-argument-hint: "--year <YYYY> --quarter <Q#> [--output-pdf <file>] [--output-xlsx <file>]"
+allowed-tools: Read
+argument-hint: "[--period <YYYY-MM>] [--output-xlsx <file>] [--output-pptx <file>]"
 ---
 
-# Audit Evidence Package
+# Executive KPI Dashboard
 
-Generate an **audit-support evidence package over FinanceOS data** — the
-control checks that this data surface can actually evidence, packaged for
-management and auditors.
+Generate executive KPI monitoring dashboards for the latest closed month.
 
-Creates both a PDF report (for management) and an Excel evidence workbook
-(for the audit trail).
-
-**Honest scope — read first.** This is *not* a SOX certification. In scope
-are the **data-evidencable control families**: completeness & period
-integrity, consistency/reconciliation, account-mapping integrity, and
-substantive sampling — each backed by a real query this skill can run.
-**Access control, change management, and IT general controls are out of
-scope**: the FinanceOS MCP surface has no audit-log, access-history, or
-user-activity endpoint, so those control families require
-system-administration evidence outside this tool's reach. Never present a
-control result this skill cannot substantiate with a tool call — the evidence
-workbook carries a mandatory "Out of scope — requires external evidence"
-sheet so no reader mistakes the package for full SOX coverage.
+Creates both Excel dashboards (for analysis) and PowerPoint one-pagers (for meetings).
 
 ## Excel Context — Routing Preamble
 
@@ -102,123 +86,13 @@ approximates them.
 
 | Argument | Description | Default |
 |----------|-------------|---------|
-| `--year <YYYY>` | **REQUIRED** Calendar year | — |
-| `--quarter <Q#>` | **REQUIRED** Quarter: Q1, Q2, Q3, Q4 | — |
-| `--output-pdf <file>` | PDF output path | `tmp/Audit_Report_YYYY_QX_DATE.pdf` |
-| `--output-xlsx <file>` | Excel evidence path | `tmp/Audit_Evidence_YYYY_QX_DATE.xlsx` |
+| `--period <YYYY-MM>` | Month to dashboard for | Latest closed month discovered in the data (never assume the calendar month has data) |
+| `--output-xlsx <file>` | Excel output path | `tmp/Executive_Dashboard_TIMESTAMP.xlsx` |
+| `--output-pptx <file>` | PowerPoint output path | `tmp/Dashboard_OnePager_TIMESTAMP.pptx` |
 
-## Control Checks (data-evidencable only)
+## Data Discovery
 
-Each check maps to tools this skill can actually call — nothing goes in the
-evidence package without a query behind it:
-
-1. **Completeness & period integrity.** Discover the date field's range and
-   confirm every expected period in the audited quarter/year is present
-   (distinct values of the reporting-month field). Then verify integrity with
-   two grouped calls over the audited window — by scenario and by period:
-   **first apply the item-4 defensive filter** — keep only rows in which every
-   requested dimension key is present, preserving genuine `[null]` groups (a
-   stale cached response can carry legacy roll-up rows that omit keys and equal
-   the whole total, faking a mismatch) — **then sum those rows** (including
-   `[null]`) to get that slicing's total; responses carry one row per group and
-   no total row in the data (Data-scope preamble, item 4). The responses must be
-   **complete**: on `truncated: true`, narrow (e.g. split the window into
-   sub-ranges) and stitch — never sum a prefix, which would compare two
-   truncated prefixes and report a false pass or fail. Do **not** substitute the
-   top-level `totals` field here: the engine computes it independently of the
-   grouping, so both slicings would return the same number by construction and
-   the check would pass vacuously. The two totals must equal each other, since
-   both describe the same window sliced two ways. Tools:
-   `start_distinct_values_by_alias`/`_by_id` → poll
-   `get_distinct_values_result_by_alias`/`_by_id`, and
-   `start_aggregation_by_alias`/`_by_id` → poll
-   `get_aggregation_result_by_alias`/`_by_id` (async-fetch pattern).
-2. **Consistency / reconciliation.** The reconciliation control is the
-   `/dr-reconcile` skill's four independent-source checks — cross-endpoint
-   agreement, balance-sheet identity, cross-grain roll-up, and
-   scenario/period integrity. That skill's SKILL.md is the single source of
-   the **method** (query shapes, tolerance, pass/fail rules) — but its native
-   run is **year-scoped** (`--year` is its only window argument), while this
-   audit is quarter-scoped. So do not delegate a bare full-year run: apply
-   the four checks' method with the date filter narrowed to the **audited
-   window** (`--year` + `--quarter`, the same advanced date-range filter used
-   by every other family in this evidence package), and record in the
-   evidence which window each check actually covered. A full-year
-   reconciliation pass does not evidence a Q-scoped control — a
-   quarter-local inconsistency can net out over the year.
-3. **Account-mapping integrity.** Deliberately reuses the roll-up
-   *mechanics* from the reconciliation control's Check 3 — but for a
-   different verdict: not "does the pipeline roll up consistently" (that
-   pass/fail belongs to check family 2 above) but "which accounts are
-   unmapped". Two aggregates over the same scope —
-   `dimensions=[<parent_level>]` and `dimensions=[<parent_level>,
-   <child_level>]`, both `SUM(<amount>)`, with the **same parameters,
-   tolerance, and audited-window date filter as family 2's roll-up check**
-   (year + quarter — never the full year) so both comparisons cover the same
-   period. Sharing the scope aligns the comparison; it does not make the
-   totals agree — a mismatch is exactly the finding. For each parent bucket,
-   the sum of its child rows — **including the `[null]` bucket** — must equal
-   the parent's own row to the cent.
-
-   **Then name the accounts — the two aggregates above cannot.** They return
-   bucket *totals*, so the presence of a `[null]` child bucket tells you a
-   parent has unmapped rows, not which accounts carry them. An exception log
-   that names no account is not auditable evidence.
-
-   **Trigger on row presence, never on a non-zero amount.** Unmapped rows with
-   offsetting positive and negative amounts net to zero, so a `[null]` bucket
-   summing to `0.00` can still hold unmapped accounts — gating on the amount
-   would silently drop those exceptions from the evidence package. Add a
-   **row count** to the family-3 aggregate alongside the sum — `metrics=[{SUM
-   of <amount>}, {COUNT of <non_null_row_identifier>}]` — and treat
-   **`count > 0`** as the trigger. `SUM(<amount>)` reports the net unmapped
-   amount only; it never decides whether to look.
-
-   Choosing `<non_null_row_identifier>` is load-bearing: `COUNT` skips nulls,
-   so it must be a field the discovered schema populates on **every** source
-   row (a system row id, or the reporting-date field). It must **not** be the
-   account identifier or the child level — those are exactly the fields that
-   are null on the rows being hunted, so counting them can return `0` while
-   unmapped rows exist, reintroducing the miss this rule prevents. It must
-   also differ from `<amount>`, since one call may carry only one aggregation
-   per field. Verify non-nullness from the field's profile (null rate `0`)
-   before relying on it; if no such field exists, fall back to the bounded
-   row-level query below and treat any returned row as the trigger.
-
-   For each parent whose `[null]` child bucket contains rows, run one
-   follow-up query under the **same period + scenario filters**:
-   - *Preferred* — re-aggregate that parent with the account identifier added
-     as a dimension: `dimensions=[<parent_level>, <child_level>,
-     <account_id_or_name_field>]`, `SUM(<amount>)`, filtered to that parent.
-     Read the rows whose `<child_level>` is the `[null]` bucket — those
-     accounts, with their amounts, are the exception-log entries.
-   - *When row-level proof is wanted* — `get_data_by_alias` /
-     `get_data_by_id` with `select` on the account + amount + date columns
-     and `filters` scoping that parent, the audited window, and the scenario
-     (the `is null` advanced condition isolates the unmapped child set).
-     Respect the 500-row cap and the `truncated` envelope, per family 4.
-
-   The exception log records account identifier, parent bucket, amount, and
-   the window. The roll-up pass/fail itself is reported once, under family 2 —
-   this family reports only the exception list.
-4. **Substantive sampling.** For the material buckets (largest by absolute
-   amount in the audited window), pull row-level detail via
-   `get_data_by_alias` / `get_data_by_id` with `select` on the load-bearing
-   columns and `filters` scoping bucket + period, so a human auditor can
-   trace reported figures to source line items. Respect the 500-row cap —
-   sample per bucket, never attempt a full extract. If a response arrives
-   with `"truncated": true`, the returned rows are an incomplete prefix —
-   narrow the query per its `guidance` (more filters / fewer columns / lower
-   limit+offset paging) and re-fetch; never present the prefix as a complete
-   sample.
-
-**Out of scope — requires external evidence:** access control, change
-management, and IT general controls. No tool available to this skill can
-observe user access, permission grants, or change history — do not test,
-score, or opine on these families; list them on the out-of-scope sheet
-instead.
-
-All of these checks aggregate live data. Run this discovery before any check that queries or aggregates:
+Before fetching any numbers, discover what the org actually has: `list_data_models` for the financials table, then `get_fields_by_id` / `list_aliased_fields` for its fields. Never assume field names, scenario values, or metric availability — they differ per org.
 
 > **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
 
@@ -229,7 +103,28 @@ All of these checks aggregate live data. Run this discovery before any check tha
 > 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in a separate top-level `totals` field beside the rows (`{"data": [...], "totals": {...}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`totals` combines the per-group results rather than re-scanning the rows**, so it is exact exactly when the aggregation is decomposable: SUM (sum of the group sums), COUNT (sum of the group counts), MIN, and MAX. It is **WRONG for AVG** (unweighted mean of the group averages) and **COUNT_UNIQUE** (sum of the per-group distinct counts, so a value recurring across groups is counted once per group) — true average = SUM total ÷ COUNT total (two calls: a field may be aggregated at most once per request); true distinct count = the distinct-values tools. Treat every aggregation type not named exact above — **`UNIQUE_VALUES` included**, whose cross-group de-duplication is unverified (the `COUNT_UNIQUE` behaviour above is evidence the engine may not de-duplicate across groups at all) — as not decomposable: derive it from complete rows or the distinct-values tools, never from `totals`. `totals` is absent on dimension-less aggregations (the single returned row IS the total) and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those two cases is a total obtained by summing complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
 > 5. **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
-In particular, never test a control against a budget-named scenario filter without first confirming it exists in the discovered scenario domain — if the plan side lives in a planning-version-like field, route budget-related evidence through that field's versions instead, and record the actual scenario/version used in the evidence package and audit trail.
+## Key Metrics Included
+
+> **Render only KPIs you can source.** A KPI may come from (a) the org's metric catalog — `list_business_metrics` (ungated) for discovery; the `get_business_metric_*` data tools are feature-gated and may be absent, and USER-kind metrics often return empty — or (b) aggregation over the discovered P&L grain (revenue, expense buckets, gross/operating margin when COGS/OpEx-like buckets exist). SaaS/unit-economics metrics (ARR, MRR, churn, LTV, CAC, burn, runway, NRR) are **not** derivable from a P&L table — include them only if discovered as populated metrics; otherwise omit the card/slide entirely. Never render a placeholder, estimate, or fabricated value for a KPI you could not source.
+
+The lists below are **candidates**, not guarantees — each card renders only when sourceable per the rule above:
+
+**Growth & Revenue**:
+- ARR (Annual Recurring Revenue)
+- Revenue
+- MoM/QoQ growth rates
+
+**Health & Efficiency**:
+- Churn rate (%)
+- LTV (Lifetime Value)
+- CAC (Customer Acquisition Cost)
+
+**Operational**:
+- Burn rate (monthly)
+- Runway (months of cash)
+- Burn multiple
+
+**Custom Metrics**: Any KPI in your data (adapts to profile)
 
 ## Datarails Brand Styling
 
@@ -250,7 +145,7 @@ When generating Excel or PowerPoint files, apply Datarails brand styling:
 | Favorable | `2ECC71` | Positive variance / good KPI delta |
 | Unfavorable | `E74C3C` | Negative variance / bad KPI delta |
 | Chart 1 | `0C142B` | Actuals (navy) |
-| Chart 2 | `F93576` | Budget (hot pink) |
+| Chart 2 | `F93576` | Budget/plan series — whichever plan side discovery found (hot pink) |
 | Chart 3 | `00B4D8` | Teal |
 | Chart 4 | `FFA30F` | Amber |
 
@@ -334,175 +229,134 @@ workbooks; apply this contract when adding any retrieval/period DR formula
 
 ## Output
 
-### PDF Report
-- Scope statement — in-scope check families **and** the out-of-scope
-  disclaimer (access control / change management / ITGC), on page one
-- Executive summary
-- Check results (pass/fail/skipped per check, labeled with period + scenario)
-- Exception findings
-- Recommendations
-- Management response section
-- Check descriptions with the queries behind each result (appendix)
+### Excel Dashboard
+- Summary sheet with top KPIs
+- All Metrics sheet with complete list
+- Current values
+- Status indicators (✅ or ⚠️)
+- Period + scenario label on every sheet and figure
 
-### Excel Evidence Workbook
-
-Sheets map one-to-one to the in-scope checks:
-
-- **Summary** — check status (pass/fail/skipped) and the scope statement
-  (period + scenario/version actually used)
-- **Completeness** — period coverage vs expected periods; scenario/period
-  checksum results
-- **Reconciliation** — the `/dr-reconcile` four-check results (including any
-  noted skips)
-- **Mapping Integrity** — parent/child roll-up detail with `[null]`-bucket
-  (unmapped account) flags
-- **Samples** — row-level detail behind material buckets, traceable to
-  source line items
-- **Exceptions** — findings with severity and recommended action (if any)
-- **Out of scope — requires external evidence** — **mandatory** sheet
-  listing the control families this tool cannot test (access control, change
-  management, IT general controls) and where their evidence must come from
-  (system administration / IT), so no reader mistakes this package for full
-  SOX coverage
+### PowerPoint One-Pager
+- Single professional slide
+- Top metrics in boxes
+- Color-coded for quick scanning
+- Period + scenario stated on the slide
+- Generated timestamp
+- Perfect for executive team syncs
 
 ## Examples
 
-### Q4 2025 year-end evidence package
+### Generate dashboard for the latest closed month
 ```bash
-/dr-audit --year 2025 --quarter Q4
+/dr-dashboard
 ```
 
-### Mid-year evidence package
-```bash
-/dr-audit --year 2025 --quarter Q2
+Output (illustrative — your org's period, metric count, and values will differ):
+```
+📊 Generating dashboard for 2026-02...
+  📈 Fetching KPI metrics...
+  📊 Calculating trends...
+  📋 Generating Excel dashboard...
+  🎯 Generating PowerPoint one-pager...
+
+✅ Dashboard generated successfully
+
+==================================================
+EXECUTIVE DASHBOARD
+==================================================
+Period: 2026-02
+Metrics: 7
+
+Outputs:
+  Excel: tmp/Executive_Dashboard_2026-02-03_143022.xlsx
+  PowerPoint: tmp/Dashboard_OnePager_2026-02-03_143022.pptx
+==================================================
 ```
 
-### Custom output locations
+### Specific month
 ```bash
-/dr-audit --year 2025 --quarter Q4 \
-  --output-pdf audits/audit_q4_2025.pdf \
-  --output-xlsx audits/evidence_q4_2025.xlsx
+/dr-dashboard --period 2025-12
+```
+
+### With custom locations
+```bash
+/dr-dashboard \
+  --output-xlsx reports/dashboard.xlsx \
+  --output-pptx reports/dashboard.pptx
 ```
 
 ## Use Cases
 
-### Data-side evidence for a SOX 404 program
+### Daily Executive Sync
 ```bash
-# Year-end evidence package — in-scope control families only
-/dr-audit --year 2025 --quarter Q4
+/dr-dashboard  # Use PowerPoint for standup
 ```
 
-### Quarterly data-integrity review
+### Weekly Team Update
 ```bash
-# Regular check of completeness, reconciliation, and mapping controls
-/dr-audit --year 2025 --quarter Q3
+# Share Excel for details, PowerPoint for overview
+/dr-dashboard
 ```
 
-### Management certification support
+### Monthly Board Package
 ```bash
-# Data evidence feeding management's SOX 404 process —
-# does NOT substitute for access-control or ITGC testing
-/dr-audit --year 2025 --quarter Q4
+# Generate for month-end
+/dr-dashboard --period 2026-01
 ```
 
-### External Auditor Support
+### Investor Demo
 ```bash
-# Provide auditors with the report and traceable evidence
-/dr-audit --year 2025 --quarter Q4
+# Professional one-pager
+/dr-dashboard --output-pptx investors_dashboard.pptx
 ```
 
 ## Performance
 
-- Execution: ~1-2 minutes
-- Data-evidencable checks only — every result backed by a query
-- Professional report generation
-- Evidence package with explicit scope boundaries
+- Generation: <2 minutes
+- Real-time KPI data
+- Scales to 100+ metrics
+- Efficient aggregation
 
-## Control Framework
+## Color Coding
 
-Mapped to COSO components **only where FinanceOS data provides the
-evidence**:
+- ✅ **Green** - Positive metrics (high revenue, low churn)
+- ⚠️ **Yellow** - Needs attention (rising burn, declining growth)
+- 🔴 **Red** - Critical (low runway, high churn)
 
-- **Control Activities** (in scope): reconciliation, roll-up validation,
-  checksum integrity
-- **Risk Assessment** (in scope, data-side): completeness and mapping
-  integrity of the reported figures
-- **Information & Communication** (in scope): documented evidence trail —
-  the query behind every result
-- **Monitoring** (partial): recurring runs of this package over each close
-- **Control Environment — access controls, segregation of duties, change
-  management** (out of scope): requires system-administration evidence this
-  tool cannot reach
+## Features
 
-## Report Contents
+**Excel Dashboard**:
+- Sortable data
+- Easy drill-down
+- Print-friendly
+- Shareable format
 
-### Executive Summary
-- Scope statement: in-scope check families + out-of-scope disclaimer
-- Audited period and scenario/version actually used
-- Check result summary
-- Key findings
+**PowerPoint One-Pager**:
+- Executive-ready
+- Meeting-ready (1 slide)
+- Branded template
+- Easy to share
 
-### Detailed Findings
-- Exceptions identified
-- Severity assessment
-- Management response area
+## Automated Updates
 
-### Check Descriptions
-- Each check's objective
-- Query performed (tool + parameters, so the result is reproducible)
-- Evidence collected
-- Status conclusion (pass/fail/skipped — skips are stated, never faked)
-
-### Management Response
-- Area for management to address findings
-- Remediation timeline
-- Owner assignment
-
-## Evidence Package
-
-### Check Summary Sheet
-- Check ID and name
-- Objective tested
-- Result (pass/fail/skipped)
-- Evidence gathered (the query behind the result)
-
-### Exception Log
-- Finding description
-- Severity level
-- Supporting evidence
-- Recommended action
-
-### Supporting Schedules
-- Transaction samples (row-level detail behind material buckets)
-- Reconciliation details (per-check results from `/dr-reconcile`)
-- Roll-up and checksum workings
-
-### Out of Scope — Requires External Evidence
-- Access control, change management, IT general controls
-- Why: no audit-log, access-history, or user-activity endpoint on the
-  FinanceOS MCP surface
-- Where their evidence must come from: system administration / IT
-
-## Recommendations
-
-Professional audit recommendations:
-- Continue monthly reconciliation procedures (`/dr-reconcile`)
-- Investigate and remap accounts flagged in the `[null]` roll-up bucket
-- Re-run this evidence package each close to keep evidence current
-- Source access-review and change-management evidence from system
-  administration — this package cannot supply it
+Schedule weekly updates:
+```bash
+# Every Monday at 8 AM
+0 8 * * 1 /dr-dashboard \
+  --output-pptx reports/weekly_dashboard.pptx
+```
 
 ## Integration
 
 Works with:
-- `/dr-anomalies-report` - Data quality validation
-- `/dr-reconcile` - Consistency checking
-- `/dr-extract` - Data extraction
-- `/dr-dashboard` - Control monitoring
+- `/dr-insights` - Understand why metrics changed
+- `/dr-reconcile` - Validate KPI accuracy
+- `/dr-anomalies-report` - Check data quality
+- `/dr-extract` - Get latest data
 
 ## Related Skills
 
-- `/dr-reconcile` - Ongoing reconciliation
-- `/dr-anomalies-report` - Data quality
-- `/dr-extract` - Data sourcing
-- `/dr-dashboard` - KPI monitoring
+- `/dr-insights` - Detailed trend analysis
+- `/dr-reconcile` - Validate KPI accuracy
+- `/dr-anomalies-report` - Check data quality
+- `/dr-forecast-variance` - Forecast vs actual

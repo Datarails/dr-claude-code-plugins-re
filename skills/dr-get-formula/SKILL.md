@@ -2,8 +2,7 @@
 name: dr-get-formula
 description: Generate Excel workbooks with DR.GET formulas that pull live financial data from Datarails. Creates P&L templates, budget models, and variance reports with validated dimension values. Asks which account level to cut the P&L at and which design to use before building. Self-contained — discovers the client's financials table and fields on its own, no profile or setup step required.
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[--type summary|detail|budget|variance|balance-sheet|cash-flow] [--year <YYYY>] [--level <field>] [--design datarails-default|ocean|ocean-bs|ocean-cf|ocean-summary|ocean-ebitda|genesis|genesis-bva|plain|<sheet>] [--output <file>] [--file]"
 ---
 

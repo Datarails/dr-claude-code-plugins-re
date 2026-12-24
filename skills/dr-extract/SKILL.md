@@ -2,8 +2,7 @@
 name: dr-extract
 description: Extract validated financial data from Datarails Finance OS to Excel — a RAW FULL-YEAR export — a 4-sheet workbook (P&L, Balance Sheet, KPIs including SaaS metrics where sourceable from the org's data, and validation checks); no analysis or narrative. For an analyzed workbook use intelligence; for an executive deck use insights. Self-contained — discovers the client's tables and fields on its own, no profile or setup step required.
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[--output <file>] [--scenario <name>] [--year <YYYY>]"
 ---
 

@@ -2,8 +2,7 @@
 name: dr-forecast-variance
 description: Analyze budget vs forecast vs actual variances. Compares multi-scenario financial data for planning and performance review.
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "--year <YYYY> [--scenarios <list>] [--period <YYYY-MM>] [--output-xlsx <file>] [--output-pptx <file>]"
 ---
 

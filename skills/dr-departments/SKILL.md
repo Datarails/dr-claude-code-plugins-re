@@ -1,17 +1,16 @@
 ---
-name: dr-dashboard
-description: Executive KPI dashboard — a ONE-MONTH metrics snapshot for the latest closed month (not real-time; the in-progress month is excluded) — Excel dashboard + single-slide PowerPoint one-pager. For a full-fiscal-year narrative deck use insights; for a year-long analysis workbook use intelligence; for a raw data export use extract.
+name: dr-departments
+description: Analyze P&L and performance by department. Creates departmental reports and comparative analysis with Excel and PowerPoint outputs.
 user-invocable: true
-allowed-tools:
-  - Read
-argument-hint: "[--period <YYYY-MM>] [--output-xlsx <file>] [--output-pptx <file>]"
+allowed-tools: Read
+argument-hint: "--year <YYYY> [--department <name>] [--output-xlsx <file>] [--output-pptx <file>]"
 ---
 
-# Executive KPI Dashboard
+# Department Analytics
 
-Generate executive KPI monitoring dashboards for the latest closed month.
+Analyze departmental P&L performance and resource allocation.
 
-Creates both Excel dashboards (for analysis) and PowerPoint one-pagers (for meetings).
+Creates detailed departmental reports for team leads and management reviews.
 
 ## Excel Context — Routing Preamble
 
@@ -87,13 +86,17 @@ approximates them.
 
 | Argument | Description | Default |
 |----------|-------------|---------|
-| `--period <YYYY-MM>` | Month to dashboard for | Latest closed month discovered in the data (never assume the calendar month has data) |
-| `--output-xlsx <file>` | Excel output path | `tmp/Executive_Dashboard_TIMESTAMP.xlsx` |
-| `--output-pptx <file>` | PowerPoint output path | `tmp/Dashboard_OnePager_TIMESTAMP.pptx` |
+| `--year <YYYY>` | **REQUIRED** Calendar year | — |
+| `--department <name>` | Specific department (optional) | All departments |
+| `--output-xlsx <file>` | Excel output path | `tmp/Department_Analysis_YYYY_TIMESTAMP.xlsx` |
+| `--output-pptx <file>` | PowerPoint output path | `tmp/Department_Review_YYYY_TIMESTAMP.pptx` |
 
 ## Data Discovery
 
-Before fetching any numbers, discover what the org actually has: `list_data_models` for the financials table, then `get_fields_by_id` / `list_aliased_fields` for its fields. Never assume field names, scenario values, or metric availability — they differ per org.
+Run discovery before any aggregation — table, field, and category names differ per org and are never hardcoded:
+
+1. **Table** — `list_data_models` to find the financials table (id + alias).
+2. **Fields** — `get_fields_by_id` (or `list_aliased_fields`) to identify the department-like dimension (alias/name matching `/department|cost.?center|team|business.?unit/i`), the account-hierarchy level fields, the scenario field, the date field, and the amount field. If no department-like field exists, say so and offer the closest discovered dimension instead.
 
 > **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
 
@@ -104,28 +107,30 @@ Before fetching any numbers, discover what the org actually has: `list_data_mode
 > 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in a separate top-level `totals` field beside the rows (`{"data": [...], "totals": {...}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`totals` combines the per-group results rather than re-scanning the rows**, so it is exact exactly when the aggregation is decomposable: SUM (sum of the group sums), COUNT (sum of the group counts), MIN, and MAX. It is **WRONG for AVG** (unweighted mean of the group averages) and **COUNT_UNIQUE** (sum of the per-group distinct counts, so a value recurring across groups is counted once per group) — true average = SUM total ÷ COUNT total (two calls: a field may be aggregated at most once per request); true distinct count = the distinct-values tools. Treat every aggregation type not named exact above — **`UNIQUE_VALUES` included**, whose cross-group de-duplication is unverified (the `COUNT_UNIQUE` behaviour above is evidence the engine may not de-duplicate across groups at all) — as not decomposable: derive it from complete rows or the distinct-values tools, never from `totals`. `totals` is absent on dimension-less aggregations (the single returned row IS the total) and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those two cases is a total obtained by summing complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
 > 5. **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
-## Key Metrics Included
+Bind the analysis to what discovery returned:
 
-> **Render only KPIs you can source.** A KPI may come from (a) the org's metric catalog — `list_business_metrics` (ungated) for discovery; the `get_business_metric_*` data tools are feature-gated and may be absent, and USER-kind metrics often return empty — or (b) aggregation over the discovered P&L grain (revenue, expense buckets, gross/operating margin when COGS/OpEx-like buckets exist). SaaS/unit-economics metrics (ARR, MRR, churn, LTV, CAC, burn, runway, NRR) are **not** derivable from a P&L table — include them only if discovered as populated metrics; otherwise omit the card/slide entirely. Never render a placeholder, estimate, or fabricated value for a KPI you could not source.
+- **Department P&L categories** (revenue / COGS / OpEx-like buckets) come from the account-hierarchy level chosen in item 2 above — build every per-department P&L at that grain, scoped to P&L flows with balance-sheet buckets excluded.
+- **Plan comparisons** use whichever plan side the org actually has: a budget-like scenario if one appears in the discovered scenario domain, otherwise versions of the discovered planning-version-like field. If neither exists, drop the plan-vs-actual sections and tell the user which scenarios do exist.
+- **Period scope** — filter every aggregate to the requested `--year` via the discovered date field (this is the skill's default scope per item 3; never an unscoped all-time total), and label every sheet and slide with the period + scenario (and plan version, if any) it covers.
 
-The lists below are **candidates**, not guarantees — each card renders only when sourceable per the rule above:
+## Department Metrics
 
-**Growth & Revenue**:
-- ARR (Annual Recurring Revenue)
-- Revenue
-- MoM/QoQ growth rates
+### Revenue & Expense
+- Department revenue
+- Expense breakdown
+- Net contribution
 
-**Health & Efficiency**:
-- Churn rate (%)
-- LTV (Lifetime Value)
-- CAC (Customer Acquisition Cost)
+Categorized at the discovered account grain — P&L flows only; balance-sheet buckets are never presented as revenue or expense.
 
-**Operational**:
-- Burn rate (monthly)
-- Runway (months of cash)
-- Burn multiple
+### Performance
+- Plan vs actual (against the discovered plan side — budget-like scenario or planning version; skipped, with a note, if the org has neither)
+- Variance analysis
+- Year-over-year comparison
 
-**Custom Metrics**: Any KPI in your data (adapts to profile)
+### Efficiency
+- Per-employee metrics
+- Cost per unit
+- Productivity indicators
 
 ## Datarails Brand Styling
 
@@ -146,7 +151,7 @@ When generating Excel or PowerPoint files, apply Datarails brand styling:
 | Favorable | `2ECC71` | Positive variance / good KPI delta |
 | Unfavorable | `E74C3C` | Negative variance / bad KPI delta |
 | Chart 1 | `0C142B` | Actuals (navy) |
-| Chart 2 | `F93576` | Budget/plan series — whichever plan side discovery found (hot pink) |
+| Chart 2 | `F93576` | Budget/Plan (hot pink) |
 | Chart 3 | `00B4D8` | Teal |
 | Chart 4 | `FFA30F` | Amber |
 
@@ -230,134 +235,117 @@ workbooks; apply this contract when adding any retrieval/period DR formula
 
 ## Output
 
-### Excel Dashboard
-- Summary sheet with top KPIs
-- All Metrics sheet with complete list
-- Current values
-- Status indicators (✅ or ⚠️)
-- Period + scenario label on every sheet and figure
+### Excel Department Pack
+- Summary by department
+- Detailed P&L per department (at the discovered account grain, P&L flows only)
+- Variance analysis
+- Comparison charts
 
-### PowerPoint One-Pager
-- Single professional slide
-- Top metrics in boxes
-- Color-coded for quick scanning
-- Period + scenario stated on the slide
-- Generated timestamp
-- Perfect for executive team syncs
+Every sheet is labeled with the period + scenario (and plan version, if any) it covers.
+
+### PowerPoint Department Review
+- One slide per department
+- Key metrics highlight
+- Plan performance (only when a plan side was discovered — budget-like scenario or planning version)
+- Comparison to average
+
+Every slide states the period + scenario it covers.
 
 ## Examples
 
-### Generate dashboard for the latest closed month
+### Analyze all departments
 ```bash
-/dr-dashboard
+/dr-departments --year 2025
 ```
 
-Output (illustrative — your org's period, metric count, and values will differ):
-```
-📊 Generating dashboard for 2026-02...
-  📈 Fetching KPI metrics...
-  📊 Calculating trends...
-  📋 Generating Excel dashboard...
-  🎯 Generating PowerPoint one-pager...
-
-✅ Dashboard generated successfully
-
-==================================================
-EXECUTIVE DASHBOARD
-==================================================
-Period: 2026-02
-Metrics: 7
-
-Outputs:
-  Excel: tmp/Executive_Dashboard_2026-02-03_143022.xlsx
-  PowerPoint: tmp/Dashboard_OnePager_2026-02-03_143022.pptx
-==================================================
-```
-
-### Specific month
+### Specific department review
 ```bash
-/dr-dashboard --period 2025-12
+/dr-departments --year 2025 --department Engineering
 ```
 
-### With custom locations
+### Custom output
 ```bash
-/dr-dashboard \
-  --output-xlsx reports/dashboard.xlsx \
-  --output-pptx reports/dashboard.pptx
+/dr-departments --year 2025 \
+  --output-xlsx reports/depts_2025.xlsx \
+  --output-pptx reports/dept_review.pptx
 ```
 
 ## Use Cases
 
-### Daily Executive Sync
+### Monthly Department Reviews
 ```bash
-/dr-dashboard  # Use PowerPoint for standup
+# Share with department heads
+/dr-departments --year 2025
 ```
 
-### Weekly Team Update
+### Department Head Meetings
 ```bash
-# Share Excel for details, PowerPoint for overview
-/dr-dashboard
+# Individual department analysis for team
+/dr-departments --year 2025 --department Marketing
 ```
 
-### Monthly Board Package
+### Executive Dashboard
 ```bash
-# Generate for month-end
-/dr-dashboard --period 2026-01
+# Department comparison for leadership
+/dr-departments --year 2025
 ```
 
-### Investor Demo
+### Budget Planning
 ```bash
-# Professional one-pager
-/dr-dashboard --output-pptx investors_dashboard.pptx
+# Department historical analysis
+/dr-departments --year 2024
+/dr-departments --year 2025
+# Use for next year planning
 ```
 
 ## Performance
 
-- Generation: <2 minutes
-- Real-time KPI data
-- Scales to 100+ metrics
-- Efficient aggregation
+- Analysis: 1-2 minutes
+- Scales to all departments
+- Professional output
 
-## Color Coding
+## Department Metrics Included
 
-- ✅ **Green** - Positive metrics (high revenue, low churn)
-- ⚠️ **Yellow** - Needs attention (rising burn, declining growth)
-- 🔴 **Red** - Critical (low runway, high churn)
+**Financial**:
+- Revenue
+- Expenses
+- Net contribution
+
+**Operational**:
+- Headcount
+- Per-employee metrics
+- Productivity
+
+**Performance**:
+- Plan variance (when a discovered plan side exists)
+- Trend analysis
+- YoY comparison
 
 ## Features
 
-**Excel Dashboard**:
+**Excel Report**:
+- Summary by department
+- Per-department P&L sheets
 - Sortable data
-- Easy drill-down
 - Print-friendly
-- Shareable format
 
-**PowerPoint One-Pager**:
-- Executive-ready
-- Meeting-ready (1 slide)
-- Branded template
-- Easy to share
-
-## Automated Updates
-
-Schedule weekly updates:
-```bash
-# Every Monday at 8 AM
-0 8 * * 1 /dr-dashboard \
-  --output-pptx reports/weekly_dashboard.pptx
-```
+**PowerPoint Review**:
+- One slide per dept
+- Key metrics
+- Trend indicators
+- Professional layout
 
 ## Integration
 
 Works with:
-- `/dr-insights` - Understand why metrics changed
-- `/dr-reconcile` - Validate KPI accuracy
-- `/dr-anomalies-report` - Check data quality
-- `/dr-extract` - Get latest data
+- `/dr-insights` - Context for trends
+- `/dr-dashboard` - Department KPIs
+- `/dr-reconcile` - Validation
+- `/dr-extract` - Data sourcing
 
 ## Related Skills
 
-- `/dr-insights` - Detailed trend analysis
-- `/dr-reconcile` - Validate KPI accuracy
-- `/dr-anomalies-report` - Check data quality
-- `/dr-forecast-variance` - Forecast vs actual
+- `/dr-insights` - Trend analysis
+- `/dr-dashboard` - KPI monitoring
+- `/dr-reconcile` - Data validation
+- `/dr-extract` - Data extraction

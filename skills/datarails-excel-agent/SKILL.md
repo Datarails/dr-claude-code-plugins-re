@@ -13,8 +13,7 @@ description: |
   phrases: "refresh", "recalculate", "update the numbers", "drill into this",
   "what's behind this cell", "add a function", "DR.GET", "publish", "submit".
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 ---
 
 # Datarails Excel Agent — bootstrap

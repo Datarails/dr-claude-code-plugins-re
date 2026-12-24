@@ -1,17 +1,26 @@
 ---
-name: dr-departments
-description: Analyze P&L and performance by department. Creates departmental reports and comparative analysis with Excel and PowerPoint outputs.
+name: dr-reconcile
+description: Whole-period consistency WORKBOOK - run independent-source checks across Finance OS data (cross-endpoint agreement, balance-sheet identity, cross-grain roll-ups, scenario/period integrity). Validates the data pipeline and mappings, not source systems. NOT a per-metric layer comparison - that is the dev-only cross-layer-reconcile harness.
 user-invocable: true
-allowed-tools:
-  - Read
-argument-hint: "--year <YYYY> [--department <name>] [--output-xlsx <file>] [--output-pptx <file>]"
+allowed-tools: Read
+argument-hint: "--year <YYYY> [--scenario <name>] [--tolerance-pct <#>] [--output <file>]"
 ---
 
-# Department Analytics
+# Data Consistency Reconciliation
 
-Analyze departmental P&L performance and resource allocation.
+Cross-check Finance OS data against itself using **independently-sourced**
+numbers — the same aggregate through two different API families, the
+balance-sheet identity, hierarchy roll-ups, and scenario/period checksums.
+Every check compares two numbers that arrive by different routes; nothing is
+ever compared against a re-read of the same aggregate (which would always
+"agree" and prove nothing).
 
-Creates detailed departmental reports for team leads and management reviews.
+**Honest scope:** these are **data-pipeline & mapping consistency checks**,
+not source-system reconciliation. A clean pass means the data in Finance OS
+is internally consistent across endpoints, grains, and slices — it does not
+prove the numbers match the ERP/GL. State this in the report output too.
+
+Essential for month-end close and financial validation.
 
 ## Excel Context — Routing Preamble
 
@@ -83,21 +92,32 @@ connector. A drill resolves the exact filters behind that cell; a hand-rebuilt q
 approximates them.
 <!-- end:excel-context-preamble -->
 
-## Arguments
+## How the checks source their numbers
 
-| Argument | Description | Default |
-|----------|-------------|---------|
-| `--year <YYYY>` | **REQUIRED** Calendar year | — |
-| `--department <name>` | Specific department (optional) | All departments |
-| `--output-xlsx <file>` | Excel output path | `tmp/Department_Analysis_YYYY_TIMESTAMP.xlsx` |
-| `--output-pptx <file>` | PowerPoint output path | `tmp/Department_Review_YYYY_TIMESTAMP.pptx` |
+This skill is **self-contained** — it discovers the client's financials table,
+fields, and account categories inline (every Datarails environment names them
+differently; there is no saved profile). Do discovery once per conversation,
+then carry the values forward.
 
-## Data Discovery
+1. **Discover the financials table and fields.** `list_data_models` → pick the
+   table whose name/alias matches `/financial|cube|p&?l|ledger|gl/i`; if
+   nothing matches, probe candidates with `get_fields_by_id(<id>)` and pick
+   the one carrying amount/scenario/date-like fields (no tool returns row
+   counts). Note **both** its numeric `id` and its `alias` (alias may be
+   empty — prefer the alias path when present). Then
+   `list_aliased_fields(<alias>)` if it has an alias, else
+   `get_fields_by_id(<id>)` (capture each field's numeric `id`). Bind by
+   case-insensitive match: `amount` (`^amount$` → `transaction_amount` →
+   `value`), `scenario` (`^scenario$` → `^version$`), `date` (`reporting_date` →
+   `posting_date` → `^date$`), and **every account-hierarchy level field**
+   present (names matching `/acc(ount)?.*l\d|account_group/i`, or any field
+   whose distinct values look like account groupings) — the checks below need
+   at least two adjacent levels. Also bind an entity-like field when one
+   exists (`/entity|company|subsidiar|legal/i`) for per-entity slicing. If a
+   binding can't be resolved by name (e.g., non-English field names), list the
+   discovered fields and ask the user which field plays which role.
 
-Run discovery before any aggregation — table, field, and category names differ per org and are never hardcoded:
-
-1. **Table** — `list_data_models` to find the financials table (id + alias).
-2. **Fields** — `get_fields_by_id` (or `list_aliased_fields`) to identify the department-like dimension (alias/name matching `/department|cost.?center|team|business.?unit/i`), the account-hierarchy level fields, the scenario field, the date field, and the amount field. If no department-like field exists, say so and offer the closest discovered dimension instead.
+> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: `get_fields_by_id(<id>)` returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` tools) when it has one, else by numeric `id` (via the `*_by_id` tools). By-id always works — never abandon the query because the aliased set is thin.
 
 > **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
 
@@ -108,30 +128,136 @@ Run discovery before any aggregation — table, field, and category names differ
 > 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in a separate top-level `totals` field beside the rows (`{"data": [...], "totals": {...}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`totals` combines the per-group results rather than re-scanning the rows**, so it is exact exactly when the aggregation is decomposable: SUM (sum of the group sums), COUNT (sum of the group counts), MIN, and MAX. It is **WRONG for AVG** (unweighted mean of the group averages) and **COUNT_UNIQUE** (sum of the per-group distinct counts, so a value recurring across groups is counted once per group) — true average = SUM total ÷ COUNT total (two calls: a field may be aggregated at most once per request); true distinct count = the distinct-values tools. Treat every aggregation type not named exact above — **`UNIQUE_VALUES` included**, whose cross-group de-duplication is unverified (the `COUNT_UNIQUE` behaviour above is evidence the engine may not de-duplicate across groups at all) — as not decomposable: derive it from complete rows or the distinct-values tools, never from `totals`. `totals` is absent on dimension-less aggregations (the single returned row IS the total) and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those two cases is a total obtained by summing complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
 > 5. **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
-Bind the analysis to what discovery returned:
+2. **Map the account grains.** From the per-level distinct values pulled in
+   the data-scope preamble (item 2) — if the distinct-values start→poll pair
+   (`start_distinct_values_by_alias`/`_by_id` → `get_distinct_values_result_by_*`)
+   errors, fall back to `get_data_by_alias(<alias>, select=[<account_field>],
+   limit=500)` (or the by-id twin) and dedupe — identify two grains: the
+   **balance-sheet grain** is the level whose values look like the
+   balance-sheet equation (`/asset|liabilit|equity/i` buckets); the **P&L
+   grain** is the level whose values partition P&L flows into
+   revenue/COGS/opex-like buckets (`/revenue|sales|income/i`,
+   `/cogs|cost of goods|cost of sales|direct cost/i`,
+   `/operating|opex|expense|sg&a/i`) — often one level deeper. Then discover
+   the parent↔child mapping between the two adjacent levels with one
+   aggregate (`start_aggregation_by_alias`/`_by_id` → poll the matching
+   result tool until ready): `dimensions=[<parent_level>, <child_level>]`,
+   metric `COUNT` on a **different dense field** (a same-field COUNT of a
+   grouped dimension can 500). Every child bucket should map to exactly one
+   parent; note any that map to several parents or to `[null]`.
 
-- **Department P&L categories** (revenue / COGS / OpEx-like buckets) come from the account-hierarchy level chosen in item 2 above — build every per-department P&L at that grain, scoped to P&L flows with balance-sheet buckets excluded.
-- **Plan comparisons** use whichever plan side the org actually has: a budget-like scenario if one appears in the discovered scenario domain, otherwise versions of the discovered planning-version-like field. If neither exists, drop the plan-vs-actual sections and tell the user which scenarios do exist.
-- **Period scope** — filter every aggregate to the requested `--year` via the discovered date field (this is the skill's default scope per item 3; never an unscoped all-time total), and label every sheet and slide with the period + scenario (and plan version, if any) it covers.
+## The checks — four independent-source comparisons
 
-## Department Metrics
+All checks run under the same scope: the `--year` window as an **advanced**
+date filter — `{"name": <date_field>, "values": {"type": "advanced", "val":
+[{"condition": "total_range", "value": ["<jan1_epoch>", "<dec31_epoch>"]}]}}`
+(epoch seconds as strings; the by-id twin takes `field_id` instead of `name`)
+— and, for checks 1–3, one scenario at a time from the **discovered** scenario
+domain. Label every reported number with its period + scenario.
 
-### Revenue & Expense
-- Department revenue
-- Expense breakdown
-- Net contribution
+3. **Check 1 — Cross-endpoint agreement.** Run the *same* aggregate through
+   both API families over the same table and compare per bucket **to the
+   cent**: the alias pair `start_aggregation_by_alias(<alias>,
+   dimensions=[<account_field>], metrics=[{"field": <amount_field>, "agg":
+   "SUM"}], filters=[<scenario>, <date range>])` → poll
+   `get_aggregation_result_by_alias(handle)` until ready, vs the by-id pair
+   `start_aggregation_by_id(<id>, dimensions=[<account_field_id>],
+   metrics=[{"field_id": <amount_field_id>, "agg": "SUM"}], filters=[...])`
+   → poll `get_aggregation_result_by_id(handle)` until ready.
+   This proves something only because the two pairs travel different endpoint
+   families (aliased vs raw) — and it is only possible for fields that carry
+   **both** an alias and a numeric id (per-field rule above). If the
+   load-bearing fields (amount, scenario, account level, date) are not all
+   aliased, **skip this check and note the skip in the report** — never fake
+   it by running the by-id pair twice.
 
-Categorized at the discovered account grain — P&L flows only; balance-sheet buckets are never presented as revenue or expense.
+4. **Check 2 — Balance-sheet identity.** At the discovered balance-sheet
+   grain: `dimensions=[<bs_level>, <period_field>]` (add the entity-like
+   field as a third dimension when one exists), `SUM(<amount>)` — via
+   `start_aggregation_by_alias`/`_by_id` → poll the matching result tool
+   until ready (async-fetch pattern). Per period
+   (and entity), compare **magnitudes**: `|asset-like|` vs `|liability-like +
+   equity-like|`, and report the org's **sign convention as discovered** from
+   the data (e.g. whether liability/equity buckets arrive negative) — never
+   assumed. Balance-sheet values are *stock*, so evaluate per period; never
+   sum them across periods. If income/P&L-like buckets also live at this
+   grain, exclude them from the identity, and note that it only closes
+   exactly when the model rolls P&L into equity — if it visibly doesn't,
+   report `|A|` vs `|L + E + cumulative P&L|` and say which form was used.
 
-### Performance
-- Plan vs actual (against the discovered plan side — budget-like scenario or planning version; skipped, with a note, if the org has neither)
-- Variance analysis
-- Year-over-year comparison
+5. **Check 3 — Cross-grain consistency.** The P&L-grain buckets must sum to
+   their parent bucket at the level above (mapping from step 2). Two
+   aggregates over the same scope (each via `start_aggregation_by_*` → poll
+   `get_aggregation_result_by_*` until ready): `dimensions=[<parent_level>]`
+   with `SUM(<amount>)`, and `dimensions=[<parent_level>, <child_level>]` with
+   `SUM(<amount>)`. For each parent, the sum of its child rows — **including
+   the `[null]` bucket** — must equal the parent's own row to the cent. A
+   mismatch means the hierarchy mapping leaks rows (unmapped or double-mapped
+   accounts).
 
-### Efficiency
-- Per-employee metrics
-- Cost per unit
-- Productivity indicators
+6. **Check 4 — Scenario/period integrity.** Two grouped aggregates over the
+   scoped window (each via `start_aggregation_by_*` → poll
+   `get_aggregation_result_by_*` until ready), **no scenario filter** on
+   either: (a) `dimensions=[<scenario_field>]`, (b)
+   `dimensions=[<period_field>]`. **First apply the item-4 defensive filter —
+   keep only rows in which every requested dimension key is present** (a stale
+   cached response can carry legacy roll-up rows that omit keys and equal the
+   whole total, which would fake a mismatch), preserving genuine `[null]`
+   groups, **then sum those rows** to get that slicing's total — this check's
+   rows must be
+   summed client-side, and the responses must be **complete**: on
+   `truncated: true`, narrow (e.g. split the window into sub-ranges) and
+   stitch, never sum a prefix. The two totals must equal each other to the
+   cent, since both describe the same unfiltered window sliced two different
+   ways. A mismatch means rows are escaping one of the groupings (bad
+   scenario/date values) or the two slicings disagree about what is in scope.
+
+   > The independence of this check comes from the **two different slicings**,
+   > not from any server-provided total. For exactly that reason, **do not
+   > read the top-level `totals` field for this check**: the engine computes
+   > `totals` over the filtered window independently of the grouping, so both
+   > slicings would return the same engine number by construction and the
+   > check would pass vacuously (verified live: `totals` is byte-identical
+   > across groupings of the same window).
+
+## Arguments
+
+| Argument | Description | Default |
+|----------|-------------|---------|
+| `--year <YYYY>` | **REQUIRED** Calendar year to reconcile | — |
+| `--scenario <name>` | Scenario for checks 1–3 (must exist in the discovered scenario domain) | actuals-like scenario discovered at runtime |
+| `--tolerance-pct <#>` | Variance threshold for the balance-sheet identity (checks 1, 3, 4 compare to the cent) | `5.0` |
+| `--output <file>` | Output file path | `tmp/Reconciliation_YYYY_TIMESTAMP.xlsx` |
+
+## What It Validates
+
+Every check compares two **independently-sourced** numbers — two different
+endpoint families, two different grains, or the same window sliced by two
+different dimensions. Nothing is compared against a copy of itself.
+
+### 1. Cross-Endpoint Agreement
+- Same aggregate via the aliased and the raw by-id API families
+- Per-bucket match to the cent
+- Skipped (with a note) when per-field alias coverage is too thin
+
+### 2. Balance-Sheet Identity
+- |Assets| vs |Liabilities + Equity| per period (and entity)
+- Sign convention reported as discovered, never assumed
+- Evaluated at the discovered balance-sheet grain
+
+### 3. Cross-Grain Consistency
+- P&L-grain buckets roll up exactly to their parent bucket
+- Flags unmapped / double-mapped accounts (including `[null]` buckets)
+
+### 4. Scenario/Period Integrity
+- Scenario-sliced and period-sliced totals (each the sum of its own rows) agree
+  with each other to the cent
+
+**Not validated:** agreement with source systems (ERP/GL), completeness of
+the load, or business-metric engine values — the `get_business_metric_*` data
+tools are feature-gated and may be absent; `list_business_metrics` (ungated)
+may be used only to note in the report which named KPIs exist, never to fetch
+values.
 
 ## Datarails Brand Styling
 
@@ -152,7 +278,7 @@ When generating Excel or PowerPoint files, apply Datarails brand styling:
 | Favorable | `2ECC71` | Positive variance / good KPI delta |
 | Unfavorable | `E74C3C` | Negative variance / bad KPI delta |
 | Chart 1 | `0C142B` | Actuals (navy) |
-| Chart 2 | `F93576` | Budget/Plan (hot pink) |
+| Chart 2 | `F93576` | Budget (hot pink) |
 | Chart 3 | `00B4D8` | Teal |
 | Chart 4 | `FFA30F` | Amber |
 
@@ -236,117 +362,84 @@ workbooks; apply this contract when adding any retrieval/period DR formula
 
 ## Output
 
-### Excel Department Pack
-- Summary by department
-- Detailed P&L per department (at the discovered account grain, P&L flows only)
-- Variance analysis
-- Comparison charts
+Excel report with multiple sheets:
 
-Every sheet is labeled with the period + scenario (and plan version, if any) it covers.
-
-### PowerPoint Department Review
-- One slide per department
-- Key metrics highlight
-- Plan performance (only when a plan side was discovered — budget-like scenario or planning version)
-- Comparison to average
-
-Every slide states the period + scenario it covers.
+1. **Summary** - Pass/fail/skipped per check, exception count, and the scope
+   statement: *"Data-pipeline & mapping consistency checks over \<period\> /
+   \<scenario\> — not a source-system reconciliation."* Every figure labeled
+   with its period + scenario.
+2. **Check 1 - Endpoint Agreement** - alias vs by-id value per bucket, delta
+   (or the skip note when alias coverage was too thin)
+3. **Check 2 - Balance Sheet** - per-period |A| vs |L+E|, sign-convention note
+4. **Check 3 - Roll-Up** - parent totals vs child-bucket sums per parent
+5. **Check 4 - Integrity** - scenario-sliced total vs period-sliced total
+6. **Exceptions** (if any) - deltas exceeding each check's threshold
 
 ## Examples
 
-### Analyze all departments
+### Reconcile current year (default 5% tolerance)
 ```bash
-/dr-departments --year 2025
+/dr-reconcile --year 2025
 ```
 
-### Specific department review
+### Strict reconciliation (1% tolerance)
 ```bash
-/dr-departments --year 2025 --department Engineering
+/dr-reconcile --year 2025 --tolerance-pct 1.0
 ```
 
-### Custom output
+### Reconcile specific scenario
 ```bash
-/dr-departments --year 2025 \
-  --output-xlsx reports/depts_2025.xlsx \
-  --output-pptx reports/dept_review.pptx
+/dr-reconcile --year 2025 --scenario Forecast
+```
+
+### Custom output location
+```bash
+/dr-reconcile --year 2025 --output reports/reconciliation_2025.xlsx
 ```
 
 ## Use Cases
 
-### Monthly Department Reviews
+### Month-End Close
+Run after data extraction to validate:
 ```bash
-# Share with department heads
-/dr-departments --year 2025
+/dr-extract --year 2025
+/dr-anomalies-report --severity critical    # Check quality
+/dr-reconcile --year 2025 --tolerance-pct 2 # Validate consistency
 ```
 
-### Department Head Meetings
+### Financial Review
+Reconcile before presentations:
 ```bash
-# Individual department analysis for team
-/dr-departments --year 2025 --department Marketing
+/dr-reconcile --year 2025 --scenario Actuals
 ```
 
-### Executive Dashboard
+### Audit Preparation
+Reconcile with strict tolerance:
 ```bash
-# Department comparison for leadership
-/dr-departments --year 2025
-```
-
-### Budget Planning
-```bash
-# Department historical analysis
-/dr-departments --year 2024
-/dr-departments --year 2025
-# Use for next year planning
+/dr-reconcile --year 2025 --tolerance-pct 0.5
 ```
 
 ## Performance
 
-- Analysis: 1-2 minutes
-- Scales to all departments
-- Professional output
+- Year reconciliation: ~30-60 seconds
+- Runs 4 independent-source checks (check 1 may be skipped on thin alias coverage)
+- Scalable to large data volumes
 
-## Department Metrics Included
+## Error Handling
 
-**Financial**:
-- Revenue
-- Expenses
-- Net contribution
+**"Account grain not found"** - Re-run discovery (`list_data_models` → `list_aliased_fields`/`get_fields_by_id` → `start_distinct_values_by_alias`/`start_distinct_values_by_id` → poll the matching `get_distinct_values_result_by_*`) and re-derive the balance-sheet and P&L grains from the discovered level values. There is no profile — discovery happens inline.
 
-**Operational**:
-- Headcount
-- Per-employee metrics
-- Productivity
+**422 on aggregation** - At most one aggregation per field per call (split SUM and AVG of the same field into separate calls); SUM/AVG require a numeric or date field.
 
-**Performance**:
-- Plan variance (when a discovered plan side exists)
-- Trend analysis
-- YoY comparison
+**500 on COUNT** - A same-field COUNT of the GROUP BY dimension can 500 — aggregate a different dense field instead (data-scope preamble, item 4).
 
-## Features
+**"Variance exceeds tolerance"** - Review the exception sheet; re-check the discovered sign convention before treating a balance-sheet delta as real.
 
-**Excel Report**:
-- Summary by department
-- Per-department P&L sheets
-- Sortable data
-- Print-friendly
-
-**PowerPoint Review**:
-- One slide per dept
-- Key metrics
-- Trend indicators
-- Professional layout
-
-## Integration
-
-Works with:
-- `/dr-insights` - Context for trends
-- `/dr-dashboard` - Department KPIs
-- `/dr-reconcile` - Validation
-- `/dr-extract` - Data sourcing
+**"Incomplete data"** - Run `/dr-extract` to refresh data first
 
 ## Related Skills
 
-- `/dr-insights` - Trend analysis
-- `/dr-dashboard` - KPI monitoring
-- `/dr-reconcile` - Data validation
-- `/dr-extract` - Data extraction
+- `/dr-extract` - Get latest financial data
+- `/dr-anomalies-report` - Check data quality
+- `/dr-dashboard` - Verify KPI values
+- `/dr-insights` - Understand trends driving reconciliation items

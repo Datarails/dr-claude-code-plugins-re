@@ -2,8 +2,7 @@
 name: dr-revenue-trends
 description: Revenue trends, growth rates, and composition from real aggregated monthly data. Self-contained — discovers the client's financials table and fields itself, no profile or setup step required.
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[--scenario <name>] [--year <YYYY>] [--breakdown <l1|l2>]"
 ---
 

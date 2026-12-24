@@ -12,8 +12,7 @@ description: |
   logic inline. It ORCHESTRATES the datarails-excel-agent bridge ("the agent") —
   it does not replace it, and it is not the datarails-finance-os MCP connector.
 user-invocable: false
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[guard|refresh|refresh-after-insert|drilldown] [--cells \"Sheet1!A1,Sheet1!B2\"] [--rows \"<label> Δ$X (Y%),...\"] [--enrichment-mode]"
 ---
 
