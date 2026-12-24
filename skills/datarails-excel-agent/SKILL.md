@@ -13,8 +13,7 @@ description: |
   phrases: "refresh", "recalculate", "update the numbers", "drill into this",
   "what's behind this cell", "add a function", "DR.GET", "publish", "submit".
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 ---
 
 # Datarails Excel Agent — bootstrap
@@ -34,18 +33,22 @@ Datarails Excel Add-In through the hidden `__dr_agent` sheet. **Workbook operati
 this bridge — never native Excel (`calculate()`/F9/re-typing formulas return stale or
 `#BUSY!` values). **Org-data questions** (which tables/models/fields exist, aggregations,
 distinct values, metrics, org users, FX) go to the `datarails-finance-os` MCP connector —
-**even while a workbook is open**. Route by target, not by whether Excel is open.
+**even while a workbook is open**. In discovery mode the connector exposes only
+`search_operations` / `execute_operation`: every connector step is
+`execute_operation(name="<operation>", params={...})`, and no bridge command is an operation. Route by target, not by whether Excel is open.
 
 You touch the bridge sheet only by running Office.js via the **`execute_office_js`** tool.
 If no Office.js tool is available you are not in a live Excel context — fall back to
 file-output mode.
 
-**Widget → table resolution:** the MCP connector's `list_xl_functions` returns the org's
-DR.GET widget catalog in one un-paginated call, each entry carrying the owning
+**Widget → table resolution:** the MCP connector's `list_xl_functions` operation —
+`execute_operation(name="list_xl_functions", params={})`, or
+`params={"template_id": <table_id>}` to narrow to one table; follow `cursor` / `limit` if the
+answer pages — returns the org's DR.GET widget catalog, each entry carrying the owning
 `template: {id, name}` — the widget's actual data source, which the bridge's
 `agent.list_functions` does not include. Use it to ground a DR.GET formula to its source
 table (the widget name is the formula's first argument), to disambiguate `functionId`
-before `add_function_by_id`, or to skip pagination on large catalogs. This is an org-data
+before `add_function_by_id`, or to skip the bridge's pagination on large catalogs. This is an org-data
 lookup (connector territory per the routing rule above), not a bridge command.
 Because `agent.list_functions` carries no `template`, it is not a substitute:
 without the connector you can still enumerate the tokens placed in this

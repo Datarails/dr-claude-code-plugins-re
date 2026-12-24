@@ -9,7 +9,8 @@ with the Datarails Excel Add-In. Skills point here as "the Excel Context Contrac
 > skill**, which drives the **Datarails Excel Add-In** via the hidden `__dr_agent` bridge
 > sheet (commands like `refresh_ribbon`, `drilldown_list`, `add_function_by_id`,
 > `agent.get_session`). It is **NOT** the `datarails-finance-os` MCP connector (the FinanceOS
-> REST API: `start_aggregation_by_alias`, `get_fields_by_id`, etc.). When a skill says "fire the
+> REST API — in discovery mode its `search_operations` / `execute_operation` tools, running
+> operations such as `start_aggregation_by_alias` and `get_fields_by_id`). When a skill says "fire the
 > agent" / "refresh via the agent", use the add-in bridge — never the MCP connector, and never
 > native Excel. The split is by **target**, not by whether Excel is open: the bridge acts on
 > the **open workbook**; the MCP connector answers **org-data questions** — which
@@ -46,7 +47,7 @@ operations; the bridge is the only correct path **for workbook operations**.
 | Request class (workbook open or not) | Route | Examples |
 |---|---|---|
 | **Workbook state & actions** — refresh/recalculate, drill a cell, insert a DR.GET / dynamic range, read or evaluate cells in *this* workbook, list functions/sheets *in this workbook*, select/activate, publish, connect, submit | **Bridge** (`datarails-excel-agent` via `execute_office_js`) — never native Excel, never the connector | "refresh", "what's behind B4", "insert the Value function at D2", "publish this range" |
-| **Org / server data** — list data models/tables, list/inspect fields, aggregated queries, raw row queries, distinct values, business metrics, profiling, org users, currency rates | **MCP connector** (`datarails-finance-os`) — **even when a workbook is open** | "list my dr models", "total OpEx by month 2025", "distinct values of Legal Entity" |
+| **Org / server data** — list data models/tables, list/inspect fields, aggregated queries, raw row queries, distinct values, business metrics, profiling, org users, currency rates | **MCP connector** (`datarails-finance-os`, via `execute_operation`) — **even when a workbook is open** | "list my dr models", "total OpEx by month 2025", "distinct values of Legal Entity" |
 | **Hybrid** — derive/verify from server data, then write it to the sheet | Connector for the data legs; bridge for every workbook write **plus the mandatory refresh** | "find 2025 revenue in my data and insert a DR.GET for it" |
 
 **Tie-breakers.** If the request names a cell, range, sheet, or formula, or asks to
@@ -56,7 +57,8 @@ workbook closed → connector. "Refresh", "recalculate", "drill down", "insert",
 the connector cannot see or touch the workbook. "What tables/models/fields do I have",
 "total X by Y", "distinct values of Z" are **never** bridge calls — the bridge cannot
 answer them. Watch the near-miss pair: *"list functions in this workbook"* = bridge
-`agent.list_functions`; *"list my Datarails models/tables"* = connector `list_data_models`.
+`agent.list_functions`; *"list my Datarails models/tables"* = connector
+`execute_operation(name="list_data_models", params={})`.
 
 If unsure whether a request maps to a bridge command, call `agent.list_commands`
 and match — do not fall back to native Excel; if it matches no bridge command and
@@ -65,8 +67,8 @@ is a data question, it belongs to the connector.
 **Transport:** these bridge commands are **not MCP tools and not callable functions** — each
 is JSON written to the `__dr_agent` sheet and read back, done by running Office.js via the
 **`execute_office_js`** tool (see `datarails-excel-agent` §Transport). "Call `agent.get_session`"
-≡ "run the bridge probe through `execute_office_js`". Never look for an MCP tool named after a
-command, and never use the `datarails-finance-os` connector to perform an Excel operation.
+≡ "run the bridge probe through `execute_office_js`". Never look for an MCP tool (or a
+`search_operations` match) named after a command, and never use the `datarails-finance-os` connector to perform an Excel operation.
 
 **MANDATORY: writing DR.GET formulas + refresh is one atomic step.** This applies
 to **any skill and any write path** — `add_function_by_id`, `create_dynamic_range`,
@@ -106,8 +108,8 @@ DR.GET row dimension, and which subtotals are even derivable, so a wrong pick is
 a subtotal whose membership is not derivable at the chosen level is **omitted and named**, never
 `SUM`-ed over a guess. **Never send the user off to open, download or fetch a
 file** — they are acting on the workbook they have open, which is why the template looks ship
-as committed presets rather than being read from the org at runtime (`download_file` cannot
-fetch a filebox document anyway). Never reconstruct a template's design from its name: if a
+as committed presets rather than being read from the org at runtime (the connector has no
+file-download operation in discovery mode, and could not fetch a filebox document anyway). Never reconstruct a template's design from its name: if a
 requested look is not a preset, say so and offer the closest one. A preset carries its own
 **geometry** as well as its formatting, so the DR.GET reference map is derived from the chosen
 preset — the one sanctioned exception to a fixed cell contract, safe only because the preset
@@ -181,5 +183,5 @@ in Excel context — DR cells in scope? drill-down offered? If yes-then-no, add 
   writes or text commentary.
 - `drilldown_list` fires only in enrichment mode (DR formula cells exist —
   `DR.GET`/`DR.QTD`/`DR.YTD`/etc., any DR function). Cold-question mode (raw API
-  values from the MCP aggregation tools) always skips drill-down.
+  values from the connector's aggregation operations) always skips drill-down.
 

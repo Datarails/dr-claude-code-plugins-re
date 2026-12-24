@@ -12,8 +12,7 @@ description: |
   logic inline. It ORCHESTRATES the datarails-excel-agent bridge ("the agent") —
   it does not replace it, and it is not the datarails-finance-os MCP connector.
 user-invocable: false
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[guard|refresh|refresh-after-insert|drilldown] [--cells \"Sheet1!A1,Sheet1!B2\"] [--rows \"<label> Δ$X (Y%),...\"] [--enrichment-mode]"
 ---
 
@@ -43,7 +42,9 @@ Finance skills delegate here instead of implementing context detection inline.
 Every command in this skill is a **bridge command**, run by executing Office.js via the
 `execute_office_js` tool against the `__dr_agent` sheet (write request → poll response) —
 see `datarails-excel-agent` §Transport + §2/§3. **None of these are MCP tools**, and none
-are satisfied by native Excel recalc or by the `datarails-finance-os` connector. If there is
+are satisfied by native Excel recalc or by the `datarails-finance-os` connector (in discovery
+mode its `search_operations` / `execute_operation` tools — no bridge command is an operation
+there, so never search for one). If there is
 no `execute_office_js` / Office.js tool, you are not in a live Excel context → file-output mode.
 
 ## The command catalog lives in the add-in — fetch it, don't trust this file
@@ -87,8 +88,8 @@ confirmation rule below).
 | Navigation / diagnostics | `agent.activate_sheet`, `agent.select_range`, `agent.list_sheets`, `agent.get_selection`, `agent.ping`, `agent.list_commands` |
 
 Drill-down commands fire only on DR formula cells (DR.GET/QTD/YTD/MTD/…, any
-DR function) — never on raw API values written by
-`get_aggregation_result_by_alias`.
+DR function) — never on raw API values written from a connector aggregation
+(`execute_operation(name="start_aggregation_by_alias", …)`).
 
 ### Mutating command confirmation rule
 
@@ -229,7 +230,8 @@ Refresh the cells that just received a `=DR.GET(...)` formula via
 formula instead of the resolved value.
 
 **Scope:** This mode is **specific to DR.GET formula insertion**. Do not use
-it for other write paths (raw API values written by `get_aggregation_result_by_alias`,
+it for other write paths (raw API values written from a connector aggregation — the
+`start_aggregation_by_alias` operation —
 text commentary, headers). Those cells don't need a server roundtrip — only
 DR.GET formulas do.
 
@@ -329,8 +331,8 @@ session.
 the parent skill ran in **enrichment mode** (added commentary alongside existing DR
 cells), **or** the user's workbook already contains DR cells and they want to elaborate.
 
-In **cold-question mode** (sheet was empty; skill wrote raw API values from
-`get_aggregation_result_by_alias`), `drilldown_list` cannot act — it targets DR formula
+In **cold-question mode** (sheet was empty; skill wrote raw API values from the
+`start_aggregation_by_alias` operation), `drilldown_list` cannot act — it targets DR formula
 cells, not raw values. Skip and tell the user:
 
 > *"Drill-down is not available — data was written as raw values, not DR

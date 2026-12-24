@@ -2,6 +2,20 @@
 
 Release notes for the Datarails Finance OS plugin for Claude.
 
+## [Unreleased] — discovery mode
+
+### Changed
+
+- **The skills call Datarails through `search_operations` and `execute_operation`.** For an
+  organization with discovery mode on, the connector offers these two tools instead of the named
+  data tools. Every data step now runs the operation of the same name with its own parameters
+  (table id as `id`, request bodies in `body`). Aggregations and distinct values return their
+  result in one call, or a `resume_token` to keep waiting. Aggregation grand totals are read from
+  `metadata.totals`, and they are exact for every aggregation type. Business-metric reads always
+  name their period, because the operation defaults to days. Steps that relied on a tool with no
+  operation (server-side XL function evaluation, file download, SQL) take a stated fallback. The
+  operation map is in `docs/discovery-mode.md`.
+
 ## [3.11.4] — 2026-12-01
 
 ### Changed
