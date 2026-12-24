@@ -2,8 +2,7 @@
 name: dr-anomalies-report
 description: Detect data anomalies and generate a comprehensive data-quality Excel WORKBOOK from Finance OS tables, computed over the table's ALL-TIME history (use the anomalies skill for a chat-only answer scoped to the latest fiscal year — the two baselines differ by design, so counts won't match). The MCP tools return baseline aggregates only; this skill derives findings, severity buckets, and the Data Quality Score client-side, then writes a multi-sheet workbook. Self-contained — pass --table-id to target a table directly, or it discovers the financials table on its own; no profile or setup step required.
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[--table-id <id>] [--severity <level>] [--output <file>]"
 ---
 

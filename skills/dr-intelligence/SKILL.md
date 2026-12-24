@@ -2,8 +2,7 @@
 name: dr-intelligence
 description: Comprehensive FP&A financial-analysis intelligence workbook for a FULL FISCAL YEAR — Excel, up to 10 sheets, with ranked auto-detected insights, findings and recommendations, and professional formatting; no PowerPoint. For a one-month KPI snapshot use dashboard; for an executive deck use insights. Self-contained — discovers the client's tables and fields on its own, no profile or setup step required.
 user-invocable: true
-allowed-tools:
-  - Read
+allowed-tools: Read
 argument-hint: "[--year <YYYY>] [--output <file>]"
 ---
 

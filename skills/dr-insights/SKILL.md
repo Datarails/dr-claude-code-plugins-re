@@ -1,20 +1,16 @@
 ---
-name: dr-extract
-description: Extract validated financial data from Datarails Finance OS to Excel — a RAW FULL-YEAR export — a 4-sheet workbook (P&L, Balance Sheet, KPIs including SaaS metrics where sourceable from the org's data, and validation checks); no analysis or narrative. For an analyzed workbook use intelligence; for an executive deck use insights. Self-contained — discovers the client's tables and fields on its own, no profile or setup step required.
+name: dr-insights
+description: Executive-ready insights with trend analysis and visualizations — a FULL-FISCAL-YEAR narrative deck — multi-slide PowerPoint presentation plus a supporting Excel data book. For a one-month KPI snapshot use dashboard; for a 10-sheet analysis workbook (no PowerPoint) use intelligence.
 user-invocable: true
-allowed-tools:
-  - Read
-argument-hint: "[--output <file>] [--scenario <name>] [--year <YYYY>]"
+allowed-tools: Read
+argument-hint: "[--year <YYYY>] [--quarter <Q#>] [--output-pptx <file>] [--output-xlsx <file>]"
 ---
 
-# Datarails Financial Data Extraction
+# Financial Insights Report
 
-Extract validated financial data from Finance OS to Excel workbooks. Data is pulled via MCP operations and the workbook is built locally with openpyxl. No server-side rendering.
+Generate executive-ready insights with trend analysis, KPI dashboards, and professional visualizations.
 
-The workbook contains:
-- **P&L Data**: Revenue, COGS, Operating Expenses by month
-- **KPI Data**: quarterly KPIs the org's data can actually source — revenue by quarter always; SaaS metrics (ARR, Net New ARR, Churn, LTV) only when a KPI source exists (see the KPI-honesty rule under Sheets to Generate)
-- **Validation**: Cross-checks between P&L and KPI tables
+Creates both PowerPoint presentations (for meetings) and Excel data books (for detailed analysis).
 
 ## Excel Context — Routing Preamble
 
@@ -118,88 +114,162 @@ once; if you need an operation not named here, find it with
 
 | Argument | Description | Default |
 |----------|-------------|---------|
-| `--output <file>` | Output filename | `tmp/Financial_Extract_YYYY.xlsx` |
-| `--scenario <name>` | Primary scenario | The discovered actuals-like scenario (a passed name is validated against the discovered scenario domain) |
-| `--year <YYYY>` | Calendar year to extract | Latest complete fiscal year in the data (per the data-scope discovery in Step 2) |
+| `--year <YYYY>` | Calendar year to analyze | Latest complete fiscal year in the data (see data-scope preamble) |
+| `--quarter <Q#>` | Quarter: Q1, Q2, Q3, Q4 | None — full-year scope unless given |
+| `--period <period>` | Combined period: YYYY-QX or YYYY-MM | Auto-determined |
+| `--output-pptx <file>` | PowerPoint output path | `tmp/Insights_TIMESTAMP.pptx` |
+| `--output-xlsx <file>` | Excel output path | `tmp/Insights_Data_TIMESTAMP.xlsx` |
+
+## What It Analyzes
+
+### Revenue & Growth
+- Monthly revenue trends (12+ months)
+- Period-over-period growth rates (MoM, QoQ)
+- Revenue by account category (at the discovered P&L grain)
+- Trend analysis and momentum
+
+### Key Performance Indicators
+
+> **Render only KPIs you can source.** A KPI may come from (a) the org's metric catalog — the `list_business_metrics` operation (ungated) for discovery; the `get_business_metric_*` data operations are feature-gated and may answer `semantic_layer_not_enabled`, and USER-kind metrics often return empty — or (b) aggregation over the discovered P&L grain (revenue, expense buckets, gross/operating margin when COGS/OpEx-like buckets exist). SaaS/unit-economics metrics (ARR, MRR, churn, LTV, CAC, burn, runway, NRR) are **not** derivable from a P&L table — include them only if discovered as populated metrics; otherwise omit the card/slide entirely. Never render a placeholder, estimate, or fabricated value for a KPI you could not source.
+
+The KPIs below come from the org's metric catalog and are included
+**only when discovered as populated metrics** — otherwise their cards
+and slides are omitted entirely:
+- ARR (Annual Recurring Revenue) and Net New ARR
+- Churn rate and dollar churn
+- LTV (Lifetime Value) / CAC (Customer Acquisition Cost)
+- Burn rate and runway
+
+### Operational Metrics
+- Gross profit and margins (when COGS/OpEx-like buckets exist at the
+  discovered grain)
+- Operating expenses by category
+- Headcount trends, per-employee productivity, and department
+  performance (when the relevant fields or metrics exist in the
+  discovered data)
+
+### Financial Health
+Catalog-sourced only — rendered when discovered as populated metrics,
+omitted otherwise:
+- Cash burn multiple
+- CAC payback period
+- LTV/CAC ratio
+- Efficiency score
+
+## Output: PowerPoint Presentation
+
+Professional presentation, up to 7 slides — any KPI card or slide whose
+metrics could not be sourced is omitted (see the KPI-honesty rule under
+Key Performance Indicators):
+
+1. **Title Slide** - Report period, scenario, and date
+2. **Executive Summary** - Top metrics with trend indicators
+3. **Key Findings** - Top 5 insights with business impact
+4. **Recommendations** - Actionable next steps
+5. **Metrics Dashboard** - KPI summary with sparklines (sourced KPIs only)
+6. **Efficiency Analysis** - Ratios and operational metrics (sourced KPIs only)
+7. **Data Summary** - Data sources, period + scenario scope, methodology
+
+### Design Features
+- Professional color scheme matching Datarails brand
+- Embedded charts and visualizations
+- Metrics boxes with trend indicators
+- Every chart, table, and metrics box labeled with the period +
+  scenario it covers
+- Consistent formatting across all slides
+- Executive-friendly layout
+
+## Output: Excel Data Book
+
+Comprehensive workbook includes:
+
+1. **Summary Sheet**
+   - Period + scenario scope of the report (repeated on every sheet header)
+   - Key findings formatted as table
+   - Severity and category indicators
+   - Current vs prior period comparison
+
+2. **Recommendations Sheet**
+   - Prioritized action items
+   - Implementation guidance
+   - Expected impact
+
+3. **Metrics Sheet**
+   - Current KPI values (sourced KPIs only — no placeholders)
+   - Targets (if available)
+   - Prior period comparison
+
+4. **Detailed Trends**
+   - Monthly P&L breakdown
+   - Account-level detail
+   - Year-over-year comparison
+
+5. **Data Sources**
+   - Tables and fields used
+   - Data refresh timestamp
+   - Methodology notes
 
 ## Workflow
 
-### Step 1: Verify Connection
+### Phase 1: Data Collection
+1. Verify authentication
+2. Discover the financials table and its fields — see below
+3. Fetch P&L trends via the `start_aggregation_by_alias` operation
+   (`params={"alias": "<alias>", "body": {"dimensions": [...], "metrics":
+   [{"field": "<amount_field>", "agg": "SUM"}], "filters": [...]}}`; or
+   `start_aggregation_by_id` with `params={"id": "<financials_table_id>",
+   "body": {...}}` and field ids) — one call, re-called with the
+   `resume_token` on `status: running` — scoped to the requested period
+   (default: latest complete fiscal year or trailing 12 closed months),
+   filtered to the discovered scenario and P&L grain (data-scope
+   preamble, items 1–3)
+4. Fetch KPI metrics — discover named KPIs via
+   `execute_operation(name="list_business_metrics", params={})`;
+   compute P&L-derivable KPIs (revenue, expense buckets, margins) by
+   aggregating the financials table over the discovered grain
+   (the `start_aggregation_by_alias` / `start_aggregation_by_id`
+   operations, one call each).
+   Catalog-only KPIs are included solely when sourced — see the
+   KPI-honesty rule under Key Performance Indicators
 
-If a `datarails-finance-os` **connector** call fails with an authentication or connection error, tell the user:
+#### Discover the financials table and its fields
 
-> The Datarails connector isn't connected. Click the **"+"** button next to the prompt, select **Connectors**, find **Datarails**, and click **Connect**.
+**If you already discovered these earlier in THIS conversation, reuse
+them — skip to fetching data.** Discovery is cheap but not free; do it
+once per conversation, then carry the values forward.
 
-Then STOP — do not retry until the user has reconnected.
-
-(A failed `agent.get_session` probe is **not** this case — that is normal Excel-context
-detection, handled by the routing preamble above, and never a reason to send the user
-to Connectors UI.)
-
-### Step 2: Discover the financials table, its fields, and (if present) a KPI table
-
-**If you already discovered these earlier in THIS conversation, reuse them —
-skip to Step 3.** Discovery is cheap but not free; do it once per
-conversation, then carry the values forward.
-
-1. `execute_operation(name="list_data_models", params={})`. Pick the **financials** table: the one whose name (or
-   alias) matches `/financial|cube|p&?l|ledger|gl/i`; if none match, the largest
-   by row count. Note **both** its numeric `id` (call it `<financials_table_id>`)
-   and its `alias` (call it `<financials_alias>`; may be empty). **Prefer the
-   alias path when an alias exists** — friendlier field names, far fewer tokens.
-   Also note any **KPI / metrics** table — name (or alias) matches
-   `/kpi|metric|saas/i` — as `<kpis_table_id>` / `<kpis_alias>` if one exists. If
-   none does, KPI sheets are built only from whatever metrics live in the
-   financials table (or omitted).
+1. `execute_operation(name="list_data_models", params={})`. Pick the financials table: the one whose name
+   (or alias) matches `/financial|cube|p&?l|ledger|gl/i`; if none match,
+   the largest by row count. Note **both** its numeric `id`
+   (`<financials_table_id>`) and its `alias` (the alias may be empty).
+   **Prefer the alias path when an alias exists** — friendlier field
+   names, far fewer tokens. For named KPIs (ARR, churn, LTV/CAC, etc.),
+   also run the `list_business_metrics` operation (`params={}`) and keep the flat list — each entry
+   carries `id`, `name`, `description`, `category`, `kind`,
+   `dimensions[]`, `status_info{}`.
 
 2. Fields. If the table has an alias,
-   `execute_operation(name="list_aliased_fields", params={"name": "<financials_alias>", "lookup_type": "alias", "alias_fields_only": true})`;
+   `execute_operation(name="list_aliased_fields", params={"name": "<alias>", "lookup_type": "alias", "alias_fields_only": true})`;
    otherwise
    `execute_operation(name="get_fields_by_id", params={"id": "<financials_table_id>"})`
-   (capture each field's numeric `id` — the by-id operations address fields by id). Bind these by
-   case-insensitive match on the field alias/name (respecting the noted type):
-   - `<amount_field>`    — numeric: `^amount$` → `transaction_amount` → `value`
-   - `<scenario_field>`  — categorical: `^scenario$` → `^version$`
-   - `<month_field>`     — date/period: `reporting_date` → `posting_date` → `^month$` → `^date$`
-   - `<account_l1_field>` — `dr_acc_l1` → `account_l1` → `account group l1` → `account_group_l1`
-   - `<account_l2_field>` — `dr_acc_l2` → `account_l2` → `account group l2` → `account_group_l2`
+   (capture each field's numeric `id` — the by-id operations address
+   fields by id). Bind
+   these by case-insensitive match on the field alias/name (respecting
+   the noted type):
+   - `<amount_field>`       — numeric: `^amount$` → `transaction_amount` → `value`
+   - `<scenario_field>`     — categorical: `^scenario$` → `^version$`
+   - `<date_field>`         — date/timestamp: `reporting_date` → `posting_date` → `^date$`
+   - `<account_level_fields>` — categorical: **all** account-hierarchy
+     level fields, shallowest to deepest (names/aliases matching
+     patterns like `dr_acc_l1`/`dr_acc_l2` → `account_l1`/`account_l2`
+     → `account group l1`/`account group l2` → `account_group_l1`/`account_group_l2`). Capture every level — do **not** assume the
+     L1-style level is the P&L grain; the grain is chosen from distinct
+     values in step 3 (a deeper level is often the detail dimension)
 
 > **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: the `get_fields_by_id` operation (`params={"id": "<table_id>"}`) returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` operations) when it has one, else by numeric `id` (via the `*_by_id` operations). By-id always works — never abandon the query because the aliased set is thin.
 
-   If `<kpis_table_id>` exists, run `list_aliased_fields` with
-   `params={"name": "<kpis_alias>", "lookup_type": "alias", "alias_fields_only": true}`
-   (or `get_fields_by_id` with `params={"id": "<kpis_table_id>"}`) and bind:
-   - `<metric_name_field>` — `^metric$` → `metric_name` → `kpi_name`
-   - `<quarter_field>`     — `^quarter$` → `quarter` → the KPI table's date field
-   - `<kpi_value_field>`   — numeric: `^value$` → `^amount$`
-
-   If `<amount_field>` or `<scenario_field>` has no clear match, ask the user
-   which field to use, then continue.
-
-3. Find the account category values needed for the P&L and Balance Sheet
-   sections:
-   `execute_operation(name="start_distinct_values_by_alias", params={"alias": "<financials_alias>", "field_alias": "<account_l1_field>"})`
-   (or `execute_operation(name="start_distinct_values_by_id", params={"id": "<financials_table_id>", "field_id": "<account_l1_field_id>"})`)
-   — the values come back in the same call (on `status: running`, re-call
-   with `params={"resume_token": "<token>"}` only).
-   If the distinct call errors, fall back to
-   `execute_operation(name="get_data_by_alias", params={"alias": "<financials_alias>", "field_names": "<account_l1_field>", "limit": 1000})`
-   (or `get_data_by_id` with `params={"id": <financials_table_id>, "field_ids": "<account_l1_field_id>", "limit": 1000}`)
-   and collect the distinct values from `data`. Match:
-   - `<revenue_value>` ← `/revenue|sales|income/i`
-   - `<cogs_value>`    ← `/cogs|cost of goods|cost of sales|direct cost/i`
-   - `<opex_value>`    ← `/operating|opex|expense|sg&a/i`
-   - balance-sheet categories ← `/asset|liabilit|equity/i`
-
-   If a category has several candidates, pick the broadest top-level one; if
-   genuinely ambiguous, ask the user once. If the L1 values partition as the
-   balance-sheet equation (asset / liability / equity / income-like) rather
-   than P&L buckets, the P&L categories live one level deeper — pull the
-   `<account_l2_field>` distinct values and match `<revenue_value>` /
-   `<cogs_value>` / `<opex_value>` there instead (see the data-scope
-   discovery below).
-
-Aggregation-field failures are handled reactively, not pre-probed (see Step 3).
+   If `<amount_field>` or `<scenario_field>` has no clear match, ask the
+   user which field to use, then continue.
 
 > **Long-running operations — one call, resume token.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` return their result in the same `execute_operation` call (the server waits up to ~20 s). If the answer is `{"status": "running", "resume_token": "<t>", ...}`, call `execute_operation` again with the **same name** and `params={"resume_token": "<t>"}` (nothing else) — it is not an error, and large jobs may take several resumes. An `invalid_params` error naming the token means start again without it. There is no handle and no result tool; distinct values take no `limit` (trim the list client-side if you need fewer).
 
@@ -210,158 +280,81 @@ Aggregation-field failures are handled reactively, not pre-probed (see Step 3).
 > 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in `metadata.totals` beside the rows (`{"data": [...], "metadata": {"totals": {...}}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `metadata.totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`metadata.totals` is exact for every aggregation type** — SUM, COUNT, MIN, MAX, AVG and COUNT_UNIQUE alike — so an AVG or COUNT_UNIQUE grand total is read directly from it; no SUM ÷ COUNT workaround is needed. A field may still be aggregated at most once per request (one aggregation per field per call). `metadata.totals` is absent on dimension-less aggregations (the single returned row IS the total) and when no group matches (`data` may then hold one grand-total row) — only in those cases is a total obtained from the complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
 > 5. **Truncated results.** Any data operation may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations `metadata.totals` is **unaffected by truncation** (an oversized answer keeps its non-row keys and cuts only the row list) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `metadata.totals` present, a grand total of any aggregation type never requires a re-fetch or chunking by dimension. A truncated response **without** `metadata.totals` cannot answer a grand-total question from its prefix. Re-run the aggregation **once**; if the re-run still carries no `metadata.totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
-### Step 3: Fetch Data via MCP
+3. Bind the P&L grain and its category values (preamble item 2 above):
+   pull distinct values of each account-level field, shallowest first —
+   `execute_operation(name="start_distinct_values_by_alias", params={"alias": "<alias>", "field_alias": "<field>"})`
+   (or `execute_operation(name="start_distinct_values_by_id", params={"id": "<financials_table_id>", "field_id": "<field_id>"})`)
+   — the values come back in the same call (on `status: running`, re-call
+   with `params={"resume_token": "<token>"}` only).
+   If a distinct call errors, fall back to
+   `execute_operation(name="get_data_by_alias", params={"alias": "<alias>", "field_names": "<field>", "limit": 1000})`
+   (or `get_data_by_id` with `params={"id": <financials_table_id>, "field_ids": "<field_id>", "limit": 1000}`)
+   and collect the distinct values from `data`. The level whose
+   values partition P&L flows into revenue/COGS/opex-like buckets is
+   `<account_grain_field>`. Match its values:
+   - `<revenue_value>` ← `/revenue|sales|income/i`
+   - `<cogs_value>`    ← `/cogs|cost of goods|cost of sales|direct cost/i`
+   - `<opex_value>`    ← `/operating|opex|expense|sg&a/i`
 
-Aggregation-first. Run in parallel where possible. Use the alias path
-(the `start_aggregation_by_alias` operation) when `<financials_alias>` exists;
-otherwise the by-id operation (`start_aggregation_by_id`, `params={"id":
-"<financials_table_id>", "body": {...}}` with field ids). Each returns its
-result in the same call; on `status: running` re-call with the `resume_token`.
+   Scope every P&L figure to these flow buckets and exclude
+   balance-sheet buckets (asset/liability/equity-like values). If a
+   category has several candidates at the grain, pick the broadest one;
+   if genuinely ambiguous, ask the user once.
 
-1. **Monthly P&L** — `execute_operation(name="start_aggregation_by_alias",
-   params={"alias": "<financials_alias>", "body": {"dimensions":
-   ["<account_l1_field>", "<account_l2_field>", "<month_field>"], "metrics":
-   [{"field": "<amount_field>", "agg": "SUM"}], "filters": [{"name":
-   "<scenario_field>", "values": ["<--scenario> or <discovered actuals-like scenario>"],
-   "is_excluded": false}]}})`. First validate the scenario against the domain from the
-   data-scope discovery — if it isn't there, list the scenarios that do exist
-   and ask rather than running an empty extract. Scope to `--year` with an
-   advanced date filter (see below) or by filtering the `<month_field>`
-   dimension client-side; when `--year` wasn't given, use the latest complete
-   fiscal year from the discovered date range — never an unscoped all-time
-   pull.
-2. **Balance Sheet items** — same table grouped by `[<account_l1_field>,
-   <account_l2_field>, <month_field>]`, filtered client-side to the balance-sheet
-   account categories found in Step 2.3.
-3. **Quarterly KPIs** — only if `<kpis_table_id>` was found:
-   `execute_operation(name="start_aggregation_by_alias", params={"alias":
-   "<kpis_alias>", "body": {"dimensions": ["<metric_name_field>", "<quarter_field>"],
-   "metrics": [{"field": "<kpi_value_field>", "agg": "SUM"}], "filters": […]}})`
-   (or `start_aggregation_by_id` with `params={"id": "<kpis_table_id>", "body": {…}}`),
-   for `--year` and the prior year (for YoY). For named
-   KPIs that aren't in a table (e.g. ARR), run
-   `execute_operation(name="list_business_metrics", params={})` to
-   check whether the org defines them as populated metrics — but this skill's
-   toolset reads KPI *values* only from tables, so a KPI found in neither the
-   KPI table nor the P&L-derivable grain is **omitted** from the workbook
-   (see the KPI-honesty rule under Sheets to Generate). Never back into a
-   SaaS metric by aggregating the P&L.
-4. **Distinct values for validation** — derive the distinct `<scenario_field>`,
-   `<month_field>`, and `<account_l1_field>` values from the aggregation results,
-   or run the distinct-values operations (`start_distinct_values_by_alias`
-   / `start_distinct_values_by_id`, one call each) directly,
-   to confirm the extract covers the expected dimensions.
+Aggregation-field failures are handled reactively (see Error Handling),
+not pre-probed. On auth/connection failure during discovery: show the
+reconnect message and STOP — do not generate reports without fresh data.
 
-**Reading the responses:** apply rule 4 of the data-scope discovery to every
-aggregation payload — every row is a real group and no total row is appended
-to the rows. Monthly totals, subtotals, and YoY math come from your own sum of
-complete rows (never a truncated prefix — narrow and re-fetch); grand totals
-for the validation sheet read from `metadata.totals`. Treat
-`[null]` groups as their own explicit
-bucket.
-
-**Filter rules:**
-- **Date ranges filter directly** via an advanced filter — no epoch workaround
-  needed. To scope to `--year`, pass `{"name": <month_field>, "values": {"type":
-  "advanced", "val": [{"condition": "total_range", "value": ["<jan1_epoch>",
-  "<dec31_epoch>"]}]}}` (epoch seconds as strings; by-id uses the `field_id`
-  form). Jan 1–Dec 31 assumes a calendar-aligned fiscal year — if the org's
-  discovered fiscal calendar is offset, use its fiscal-year boundary dates
-  instead. Adding `<month_field>` as a dimension and filtering by `--year`
-  client-side still works and is optional.
-- **Value-list filters** take `values: [...]` (set `is_excluded: true` for
-  NOT-IN); advanced filters also support comparisons, ranges, text matching, and
-  null checks.
-
-**If an aggregation call fails on a dimension field with a 500:** that field
-isn't usable as a dimension for this client. Re-inspect the Step 2 schema for
-a sibling account-level field from the discovered schema (orgs often carry
-in-between levels, or an `account_group_l1`-style alternative)
-and retry with it. If the alias call errors, retry the by-id operation. If no sibling
-works, tell the user which field failed.
-
-Auto-refresh tokens are handled by the MCP layer; fall back to the
-`get_data_by_alias` / `get_data_by_id` operations with paging (`limit` ≤ 1000
-plus `offset`; `filters_array` for filters, `field_names` / `field_ids` as
-comma-separated text) only if aggregation fails
-outright. On `"truncated": true`, the returned rows are an incomplete prefix —
-narrow the query per the `guidance` (more filters / fewer columns / lower
-limit+offset paging) and re-fetch; never present the prefix as complete. (When
-only a grand total is needed — e.g. for the validation sheet — read
-`metadata.totals` instead of re-fetching; see preamble item 5.)
-
-### Step 4: Build the Workbook Locally
-
-Generate the xlsx with openpyxl. **Do not** call any server-side workbook tool — they have been removed.
-
-Write a single Python script and execute it via `Bash`. The script reads a JSON payload of the extracted data and writes the xlsx.
-
-If openpyxl is missing:
-- Claude Code: `pip install openpyxl`.
-- Claude.ai web / ChatGPT: openpyxl is preinstalled in the analysis/code interpreter sandbox.
-
-## Sheets to Generate
-
-> **Render only KPIs you can source.** A KPI may come from (a) the org's metric catalog — the `list_business_metrics` operation (ungated) for discovery; the `get_business_metric_*` data operations are feature-gated and may answer `semantic_layer_not_enabled`, and USER-kind metrics often return empty — or (b) aggregation over the discovered P&L grain (revenue, expense buckets, gross/operating margin when COGS/OpEx-like buckets exist). SaaS/unit-economics metrics (ARR, MRR, churn, LTV, CAC, burn, runway, NRR) are **not** derivable from a P&L table — include them only if discovered as populated metrics; otherwise omit the card/slide entirely. Never render a placeholder, estimate, or fabricated value for a KPI you could not source.
-
-1. **Summary**
-   - Year, scenario, generation timestamp.
-   - Totals: Revenue, COGS, Gross Profit, Gross Margin %, Operating Expenses, Operating Income, Net Income — each labeled with the period + scenario it covers (e.g. "FY<year> · <scenario>"), never presented as bare all-time numbers.
-   - Balance Sheet snapshot: Total Assets, Total Liabilities, Total Equity (period-end, labeled with the as-of month).
-   - KPI snapshot: only KPIs actually sourced per the rule above; drop the block entirely if none were sourceable.
-   - Row-by-row validation checks (see sheet 4) summarized as PASS / FAIL count.
-
-2. **P&L**
-   - Rows: account categories discovered in Step 2.3, indented by L1/L2.
-   - Columns: 12 months + Total + Prior Year + YoY Δ%.
-   - Subtotals (Revenue, COGS, Gross Profit, Total OpEx, Operating Income) bolded.
-   - Number format: `$#,##0` for dollars, `0.0%` for percentages.
-
-3. **KPIs** *(only when at least one KPI was sourced — otherwise omit the sheet)*
-   - One row per **sourced** metric. Columns: Q1 / Q2 / Q3 / Q4 / FY / Prior FY / YoY Δ%.
-   - Candidate SaaS metrics (ARR, Net New ARR, Gross/Net Churn %, LTV, CAC, LTV/CAC, NRR, GRR) appear only when sourced per the rule above; P&L-derivable KPIs (revenue, gross/operating margin) are always fair game. No placeholder or estimated rows or columns — omit them instead.
-
-4. **Validation**
-   - One row per cross-check:
-     - "P&L Revenue total equals KPI Revenue total" → PASS/FAIL with both values (skip when no KPI source exists).
-     - "Sum of monthly Revenue equals annual Revenue" → PASS/FAIL.
-     - "Cross-grain checksum" — the P&L total computed from the monthly rows matches the same window aggregated at a single grain (one call, no month dimension) → PASS/FAIL. (Replaces the old grand-total-row check: responses no longer append a total row.)
-     - "All 12 months present in extract" → PASS/FAIL.
-     - "Scenario coverage" — list distinct scenarios and confirm `--scenario` is among them.
-     - "Discovered field coverage" — list the fields bound in Step 2 and confirm each returned data.
-   - Footer: generation timestamp.
+### Phase 2: Analysis
+1. Apply the aggregate-reading rules (preamble item 4) to every GROUP BY
+   response before computing: every row is a real group and there is no
+   total row in the data — grand totals and share denominators read from
+   `metadata.totals` (exact even when rows are truncated);
+   per-grain series and subtotals come from your own sum of complete rows
+   (never a truncated prefix); read null counts
+   only from the `[null]` bucket
+2. Calculate growth rates
+3. Compute efficiency ratios (sourced KPIs only — see the KPI-honesty
+   rule under Key Performance Indicators)
+4. Identify trends and anomalies
+5. Generate business insights
+6. Create recommendations
 
 ## Datarails Brand Styling
 
-Apply the same brand styling block as `/dr-insights` and `/dr-intelligence`:
+When generating Excel or PowerPoint files, apply Datarails brand styling:
 
-**Font:** Poppins (fall back to Calibri). Weights: 400 / 600 / 700.
+**Font:** Poppins (fall back to Calibri if unavailable). Weights: 400 regular, 600 semibold, 700 bold.
 
 **Colors:**
-| Role | Hex |
-|------|-----|
-| Navy (header bg) | `0C142B` |
-| Main text | `333333` |
-| Secondary text | `6D6E6F` |
-| Border | `9EA1AA` |
-| Section bg (lavender) | `F2F2FB` |
-| Input bg | `EAEAFF` |
-| Input text (indigo) | `4646CE` |
-| Favorable | `2ECC71` |
-| Unfavorable | `E74C3C` |
-| Validation PASS | `2ECC71` |
-| Validation FAIL | `E74C3C` |
+| Role | Hex | Use |
+|------|-----|-----|
+| Navy | `0C142B` | Header/banner background |
+| Main text | `333333` | Primary text |
+| Secondary | `6D6E6F` | Muted/subtitle text |
+| Border | `9EA1AA` | Cell borders |
+| Section bg | `F2F2FB` | Section header / row header background (lavender) |
+| Input bg | `EAEAFF` | Editable/input cell background |
+| Input text | `4646CE` | Editable cell text (indigo) |
+| Favorable | `2ECC71` | Positive variance / good KPI delta |
+| Unfavorable | `E74C3C` | Negative variance / bad KPI delta |
+| Chart 1 | `0C142B` | Actuals (navy) |
+| Chart 2 | `F93576` | Budget (hot pink) |
+| Chart 3 | `00B4D8` | Teal |
+| Chart 4 | `FFA30F` | Amber |
 
-**Layout:**
-- Content starts at column B (column A narrow gutter).
-- Rows 1-6 header banner: navy background, white title, white subtitle (year + scenario).
+**Excel layout:**
+- Content starts at column B (column A is a narrow gutter)
+- Rows 1-6: header banner with navy background, white title text, white subtitle
 - Gridlines OFF. Freeze panes at B7.
-- Footer row: generation date + "Datarails Financial Extract".
-- Every cell needs font, fill, alignment, number format.
+- Footer as last row with generation date
+- Every cell must have font, fill, alignment, and number format set
 
-**Number formats:** `_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)` (default), `$#,##0` (dollars), `0.0%` (percent).
+**Number formats:** `_(* #,##0_);_(* (#,##0);_(* "-"_);_(@_)` (default), `$#,##0` (dollars), `$#,##0.0,,"M"` (millions), `0.0%` (percent)
 
-**Variance coloring:** YoY Δ% cells use green (`2ECC71`) for favorable, red (`E74C3C`) for unfavorable. For expenses, lower is favorable; for revenue/margin, higher is favorable.
+**Variance coloring:** Any cell showing a delta/change: green (`2ECC71`) if favorable, red (`E74C3C`) if unfavorable. Apply automatically based on value sign and metric context.
+
+**PowerPoint:** Navy (`0C142B`) background, 16:9 widescreen, Poppins font, white text, amber (`FFA30F`) accent lines, card backgrounds `001F37`.
 
 ## DR.GET Formulas — Authoring Contract
 
@@ -428,46 +421,211 @@ workbooks; apply this contract when adding any retrieval/period DR formula
 (`DR.GET`/`DR.QTD`/`DR.YTD`/`DR.MTD`) to a workbook here.
 <!-- end:drget-authoring-contract -->
 
-## Step 5: Output
+### Phase 3: Presentation Generation
+1. Create PowerPoint (up to 7 professional slides — omit any KPI card
+   or slide whose metrics could not be sourced)
+2. Generate Excel data book
+3. Embed charts and metrics
+4. Label every slide, chart, table, and metrics box with the period +
+   scenario it covers
+5. Apply professional formatting
 
-- **Claude.ai web / ChatGPT**: present the xlsx as a downloadable artifact.
-- **Claude Code**: print the absolute path.
+### Phase 4: Output
+1. Save both files to tmp/
+2. Display summary to user
+3. Provide file locations
 
-Always include in the summary:
-- Output file path
-- Year and scenario extracted (every quoted total carries this label)
-- Validation result count (e.g. "5/5 PASS")
-- Any warnings (missing months, scenario gaps, KPIs omitted as unsourceable)
+## Examples
 
-## Troubleshooting
+### Generate insights for the default period
+```bash
+/dr-insights
+```
 
-**No table matches the financials pattern (Step 2)**
-- List the tables you found and ask the user which one holds their P&L /
-  financial data, then continue.
+Output (period and scenario values are illustrative — both come from
+discovery):
+```
+📊 Generating insights for FY2025 (latest complete fiscal year) · Scenario: Actuals...
+  📊 Fetching P&L trends...
+  📈 Fetching KPI metrics...
+  💡 Calculating insights...
+  📄 Generating PowerPoint presentation...
+  📋 Generating Excel data book...
 
-**Extract comes back empty for the requested scenario**
-- Re-check the scenario domain from the data-scope discovery: the scenario
-  name you filtered on may simply not exist in this org (budget-like data
-  often lives in a planning-version field instead). Offer the scenarios that
-  do exist.
+✅ Insights generated successfully
 
-**Aggregation rejected on a dimension field (500)**
-- Swap to a sibling field from the Step 2 schema and retry (see Step 3). If
-  no sibling works, tell the user which field failed.
+==================================================
+INSIGHTS GENERATED
+==================================================
+Period: FY2025 · Scenario: Actuals
+Key Findings: 5
 
-**Token expires during extraction**
-- The MCP layer auto-refreshes. If 401 errors persist, reconnect via Connectors UI.
+Outputs:
+  PowerPoint: tmp/Insights_2026-02-03_143022.pptx
+  Excel: tmp/Insights_Data_2026-02-03_143022.xlsx
+==================================================
+```
 
-**Missing months in data**
-- Check the `<month_field>` type. If the API stores year as a string, ensure the client-side `--year` comparison is against `"2025"` not `2025`.
+### Generate specific quarter
+```bash
+/dr-insights --year 2025 --quarter Q4
+```
 
-**openpyxl not available**
-- Claude Code: `pip install openpyxl`.
-- Claude.ai / ChatGPT: should be preinstalled in code-execution sandbox.
+### Generate previous month
+```bash
+/dr-insights --period 2026-01
+```
+
+### Save to custom location
+```bash
+/dr-insights --year 2025 --quarter Q4 \
+  --output-pptx reports/Q4_2025_Insights.pptx \
+  --output-xlsx reports/Q4_2025_Data.xlsx
+```
+
+## Use Cases
+
+### Board Presentations
+```bash
+/dr-insights --quarter Q4 --year 2025
+# Use PowerPoint for board meeting
+```
+
+### Executive Dashboard Updates
+```bash
+# Weekly insights
+/dr-insights
+```
+
+### Quarterly Business Reviews
+```bash
+# Comprehensive analysis for stakeholders
+/dr-insights --year 2025 --quarter Q4
+```
+
+### Investor Communications
+```bash
+# Professional presentation for investors
+/dr-insights --quarter Q4 --year 2025
+```
+
+### Department Reviews
+```bash
+# Share with teams for transparency
+/dr-insights
+```
+
+## Key Metrics Included
+
+Per the KPI-honesty rule (see Key Performance Indicators): P&L-derived
+metrics render whenever the discovered grain supports them; catalog-only
+metrics render only when discovered as populated metrics — otherwise
+their cards and slides are omitted entirely, never estimated.
+
+**Growth Metrics** (revenue growth is P&L-derived; ARR is catalog-only):
+- Revenue MoM/QoQ/YoY growth
+- ARR trends and Net New ARR — only if sourced from the metric catalog
+
+**Profitability Metrics** (P&L-derived when COGS/OpEx-like buckets
+exist at the discovered grain):
+- Gross profit and margin
+- Operating expense ratio
+- EBITDA
+
+**Unit Economics** (catalog-only — omitted unless sourced):
+- CAC (Customer Acquisition Cost)
+- LTV (Lifetime Value)
+- LTV/CAC ratio
+- Payback period
+
+**Cash Metrics** (catalog-only — omitted unless sourced):
+- Monthly burn rate
+- Runway (months of cash)
+- Burn multiple (burn rate / revenue)
+
+**Churn & Retention** (catalog-only — omitted unless sourced):
+- Dollar churn
+- Percentage churn
+- Net revenue retention
+
+## Performance
+
+- Small datasets (1-2 years): ~1-2 minutes
+- Large datasets (3+ years): ~3-5 minutes
+
+Fast processing via efficient MCP aggregation operations.
+
+## Error Handling
+
+**"Not authenticated" error**
+- Connect via Connectors UI ("+" > Connectors > Datarails > Connect)
+
+**Aggregation field rejected (500)**
+- Retry with a sibling account-level field from the discovered schema
+  (another level captured in step 2). If none works, note which field
+  failed and present what you have.
+
+**"No KPI data found" warning**
+- The `list_business_metrics` operation returned no named KPIs, or the financials
+  table had no usable data to compute them — agent adapts and focuses
+  on P&L trends
+- Unsourced KPI cards and slides are omitted, never estimated
+- Recommendations still generated
+
+**"Incomplete data for period" warning**
+- Agent includes available data
+- Highlights gaps in report
 
 ## Related Skills
 
-- `/dr-tables` — Explore available tables.
-- `/dr-query` — Investigate specific records.
-- `/dr-intelligence` — Full 10-sheet insights workbook (this skill is the simpler 4-sheet variant).
-- `/dr-insights` — Executive PowerPoint + Excel combo.
+- `/dr-anomalies-report` - Data quality assessment
+- `/dr-reconcile` - P&L vs KPI validation
+- `/dr-dashboard` - Executive KPI monitoring
+- `/dr-extract` - Full financial data extraction
+
+## Advanced Usage
+
+### Automated Insights
+```bash
+# Schedule weekly insights
+0 8 * * 1 /dr-insights --env app --output-pptx tmp/weekly_insights.pptx
+```
+
+### Comparative Analysis
+```bash
+# Generate for multiple quarters
+/dr-insights --year 2025 --quarter Q1 --output-pptx tmp/Q1.pptx
+/dr-insights --year 2025 --quarter Q2 --output-pptx tmp/Q2.pptx
+# Compare side-by-side
+```
+
+### Custom Reporting
+```bash
+# Export data in custom location
+/dr-insights --env app \
+  --output-xlsx /shared/reports/latest_analysis.xlsx \
+  --output-pptx /shared/reports/latest_presentation.pptx
+```
+
+## Customization
+
+Insights adapt automatically to whatever the discovery step (Phase 1)
+finds in the client's environment:
+- Different account hierarchies
+- Custom KPI definitions (whatever `list_business_metrics` surfaces)
+- Department structures
+- Business rules
+
+No setup or profile file is needed — the skill rediscovers the table
+and fields on each cold session.
+
+## Data Freshness
+
+Reports include generation timestamp. Data reflects:
+- The default report scope: latest complete fiscal year or trailing 12
+  closed months (data-scope preamble, item 3) — never an unscoped
+  all-time total
+- Latest available KPIs (typically current quarter)
+- Calculations performed at generation time
+
+For historical comparison, generate reports for multiple periods.
