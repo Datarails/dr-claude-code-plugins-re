@@ -98,6 +98,35 @@ connector. A drill resolves the exact filters behind that cell; a hand-rebuilt q
 approximates them.
 <!-- end:excel-context-preamble -->
 
+## Calling Datarails — discovery mode
+
+This organization reaches Datarails through two tools: `search_operations` and
+`execute_operation` (plus `get_workflow_guide` and `get_connector_status`, which
+you call directly). Match tools by bare name; the server prefix varies by
+surface. Every step below names an **operation**: run it as
+`execute_operation(name="<operation>", params={...})` with the params shown.
+The params are the operation's `input_schema` keys, not the old tool
+arguments — table id is `id`, SDK request bodies go in `body`. If a call
+answers `invalid_params`, fix it from the `input_schema` in the error and retry
+once; if you need an operation not named here, find it with
+`search_operations("<plain words>")`.
+
+- **Aggregations and distinct values return their result in the same call.**
+  `start_aggregation_by_*` / `start_distinct_values_by_*` wait up to ~20 s. If
+  the answer is `{"status": "running", "resume_token": …}`, call the same
+  operation again with `params={"resume_token": "<token>"}` only. There is no
+  handle and no `get_*_result_*` step.
+- **Read the answer's own keys.** Rows are in `data`; aggregation grand totals
+  are in `metadata.totals` (exact for every aggregation type); a file answer
+  (`"delivery": "file"`) has the CSV link in `file` and totals in `totals`. A
+  `truncated: true` answer is an incomplete prefix — never total it.
+- **Business metrics:** always send `aggregation_period` (the operation
+  defaults to `day`). A `semantic_layer_not_enabled` error means fall back to
+  table aggregation.
+- **Filter values are strings**; dates filter only with the advanced
+  `total_range` form, epoch seconds as strings.
+
+
 ## Arguments
 
 | Argument | Description | Default |
@@ -109,7 +138,7 @@ approximates them.
 
 ## Control Checks (data-evidencable only)
 
-Each check maps to tools this skill can actually call — nothing goes in the
+Each check maps to operations this skill can actually run — nothing goes in the
 evidence package without a query behind it:
 
 1. **Completeness & period integrity.** Discover the date field's range and
@@ -124,15 +153,18 @@ evidence package without a query behind it:
    no total row in the data (Data-scope preamble, item 4). The responses must be
    **complete**: on `truncated: true`, narrow (e.g. split the window into
    sub-ranges) and stitch — never sum a prefix, which would compare two
-   truncated prefixes and report a false pass or fail. Do **not** substitute the
-   top-level `totals` field here: the engine computes it independently of the
+   truncated prefixes and report a false pass or fail. Do **not** substitute
+   `metadata.totals` here: the engine computes it independently of the
    grouping, so both slicings would return the same number by construction and
    the check would pass vacuously. The two totals must equal each other, since
-   both describe the same window sliced two ways. Tools:
-   `start_distinct_values_by_alias`/`_by_id` → poll
-   `get_distinct_values_result_by_alias`/`_by_id`, and
-   `start_aggregation_by_alias`/`_by_id` → poll
-   `get_aggregation_result_by_alias`/`_by_id` (async-fetch pattern).
+   both describe the same window sliced two ways. Operations (each through
+   `execute_operation`, one call, resume on `running`):
+   `start_distinct_values_by_alias` (`params={"alias": "<alias>", "field_alias": "<field>"}`)
+   / `start_distinct_values_by_id` (`params={"id": "<table_id>", "field_id": "<field_id>"}`),
+   and `start_aggregation_by_alias`
+   (`params={"alias": "<alias>", "body": {"dimensions": […], "metrics": […], "filters": […]}}`)
+   / `start_aggregation_by_id`
+   (`params={"id": "<table_id>", "body": {"dimensions": […], "metrics": [{"field_id": <id>, "agg": "SUM"}], "filters": […]}}`).
 2. **Consistency / reconciliation.** The reconciliation control is the
    `/dr-reconcile` skill's four independent-source checks — cross-endpoint
    agreement, balance-sheet identity, cross-grain roll-up, and
@@ -151,8 +183,8 @@ evidence package without a query behind it:
    different verdict: not "does the pipeline roll up consistently" (that
    pass/fail belongs to check family 2 above) but "which accounts are
    unmapped". Two aggregates over the same scope —
-   `dimensions=[<parent_level>]` and `dimensions=[<parent_level>,
-   <child_level>]`, both `SUM(<amount>)`, with the **same parameters,
+   `"dimensions": [<parent_level>]` and `"dimensions": [<parent_level>,
+   <child_level>]` (in `body`), both `SUM(<amount>)`, with the **same parameters,
    tolerance, and audited-window date filter as family 2's roll-up check**
    (year + quarter — never the full year) so both comparisons cover the same
    period. Sharing the scope aligns the comparison; it does not make the
@@ -169,8 +201,8 @@ evidence package without a query behind it:
    offsetting positive and negative amounts net to zero, so a `[null]` bucket
    summing to `0.00` can still hold unmapped accounts — gating on the amount
    would silently drop those exceptions from the evidence package. Add a
-   **row count** to the family-3 aggregate alongside the sum — `metrics=[{SUM
-   of <amount>}, {COUNT of <non_null_row_identifier>}]` — and treat
+   **row count** to the family-3 aggregate alongside the sum — `"metrics":
+   [{SUM of <amount>}, {COUNT of <non_null_row_identifier>}]` — and treat
    **`count > 0`** as the trigger. `SUM(<amount>)` reports the net unmapped
    amount only; it never decides whether to look.
 
@@ -181,31 +213,49 @@ evidence package without a query behind it:
    are null on the rows being hunted, so counting them can return `0` while
    unmapped rows exist, reintroducing the miss this rule prevents. It must
    also differ from `<amount>`, since one call may carry only one aggregation
-   per field. Verify non-nullness from the field's profile (null rate `0`)
-   before relying on it; if no such field exists, fall back to the bounded
-   row-level query below and treat any returned row as the trigger.
+   per field. Verify non-nullness before relying on it. The profile
+   operations report no null rate — call `profile_numeric_fields` /
+   `profile_categorical_fields` directly if listed, else
+   `execute_operation(name="profile_numeric_fields", params={"id": <table_id int>, "fields": ["<candidate>"]})`;
+   the numeric answer is `{"fields": {<field>: {"SUM","AVG","MIN","MAX","COUNT"}}}`,
+   the categorical one `{<field>: {"distinct_count", "sample_values"}}` — so
+   for a numeric candidate compare its non-null `COUNT` with the table's row
+   count (the total count `get_data_by_id` returns with
+   `params={"id": <table_id int>, "limit": 1, "include_total_count": true}`,
+   read from `metadata.pagination.total_count`; equal means no nulls. That
+   count covers each document's latest version only, so on a table with
+   several versions per document a mismatch is not proof of nulls: confirm it
+   with the `[null]`-group check below before raising it), and for a low-cardinality candidate such as the
+   reporting date group one aggregate by it over the audited window and
+   confirm there is no `[null]` group. If no such field exists, fall back to
+   the bounded row-level query below and treat any returned row as the
+   trigger.
 
    For each parent whose `[null]` child bucket contains rows, run one
    follow-up query under the **same period + scenario filters**:
    - *Preferred* — re-aggregate that parent with the account identifier added
-     as a dimension: `dimensions=[<parent_level>, <child_level>,
+     as a dimension: `"dimensions": [<parent_level>, <child_level>,
      <account_id_or_name_field>]`, `SUM(<amount>)`, filtered to that parent.
      Read the rows whose `<child_level>` is the `[null]` bucket — those
      accounts, with their amounts, are the exception-log entries.
-   - *When row-level proof is wanted* — `get_data_by_alias` /
-     `get_data_by_id` with `select` on the account + amount + date columns
-     and `filters` scoping that parent, the audited window, and the scenario
+   - *When row-level proof is wanted* — the `get_data_by_alias` /
+     `get_data_by_id` operation with `field_names` / `field_ids`
+     (comma-separated text) on the account + amount + date columns and
+     `filters_array` scoping that parent, the audited window, and the scenario
      (the `is null` advanced condition isolates the unmapped child set).
-     Respect the 500-row cap and the `truncated` envelope, per family 4.
+     Respect the 1000-row page cap (`limit` ≤ 1000) and the `truncated`
+     envelope, per family 4.
 
    The exception log records account identifier, parent bucket, amount, and
    the window. The roll-up pass/fail itself is reported once, under family 2 —
    this family reports only the exception list.
 4. **Substantive sampling.** For the material buckets (largest by absolute
-   amount in the audited window), pull row-level detail via
-   `get_data_by_alias` / `get_data_by_id` with `select` on the load-bearing
-   columns and `filters` scoping bucket + period, so a human auditor can
-   trace reported figures to source line items. Respect the 500-row cap —
+   amount in the audited window), pull row-level detail via the
+   `get_data_by_alias` operation (`params={"alias": "<alias>", "field_names": "a,b,c", "filters_array": [{"name": …, "values": …}], "limit": …}`)
+   or `get_data_by_id` (`params={"id": <table_id int>, "field_ids": "11,12", "filters_array": [...], "limit": …}`)
+   on the load-bearing columns, with `filters_array` scoping bucket + period,
+   so a human auditor can trace reported figures to source line items.
+   Respect the 1000-row page cap (`limit` ≤ 1000) —
    sample per bucket, never attempt a full extract. If a response arrives
    with `"truncated": true`, the returned rows are an incomplete prefix —
    narrow the query per its `guidance` (more filters / fewer columns / lower
@@ -213,21 +263,21 @@ evidence package without a query behind it:
    sample.
 
 **Out of scope — requires external evidence:** access control, change
-management, and IT general controls. No tool available to this skill can
+management, and IT general controls. No operation available to this skill can
 observe user access, permission grants, or change history — do not test,
 score, or opine on these families; list them on the out-of-scope sheet
 instead.
 
 All of these checks aggregate live data. Run this discovery before any check that queries or aggregates:
 
-> **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
+> **Long-running operations — one call, resume on `running`.** The `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` operations return their result in the same `execute_operation` call (the server waits up to ~20 s). If the answer is `{"status": "running", "resume_token": "<t>", …}`, call `execute_operation` again with the same `name` and `params={"resume_token": "<t>"}` only — it is not an error, and large jobs may need several resumes. An `invalid_params` error naming the token means start the operation again without it. There is no handle and no separate result step. Distinct values take no `limit`; trim the returned list client-side when you need fewer.
 
 > **Data-scope discovery — run before any aggregate (reuse anything already discovered this conversation).**
-> 1. **Scenario domain.** Pull distinct values of the scenario field (`start_distinct_values_by_alias`/`_by_id` → poll the matching result tool) — never assume a scenario name exists (`Budget` frequently doesn't; many orgs carry only `{Actuals, Forecast}`). For budget/plan questions, if no budget-like scenario exists, look for a planning-version-like field (alias/name matching `/plan|version|cycle|budget/i`) and use its versions as the plan side; if neither exists, say so and offer a comparison across the scenarios that do exist.
+> 1. **Scenario domain.** Pull distinct values of the scenario field (the `start_distinct_values_by_alias`/`_by_id` operation — one call, resume on `running`) — never assume a scenario name exists (`Budget` frequently doesn't; many orgs carry only `{Actuals, Forecast}`). For budget/plan questions, if no budget-like scenario exists, look for a planning-version-like field (alias/name matching `/plan|version|cycle|budget/i`) and use its versions as the plan side; if neither exists, say so and offer a comparison across the scenarios that do exist.
 > 2. **Account grain.** Pull distinct values of each account-hierarchy level field (L0/L1/L2-like). Use the level whose values partition P&L flows into revenue/COGS/opex-like buckets — on many orgs the top level is the balance-sheet equation (ASSET/LIABILITY/EQUITY/INCOME) and P&L line items live one level deeper. For P&L work, scope to P&L flows and exclude balance-sheet buckets; never present asset/liability/equity totals as revenue or expenses.
 > 3. **Period scope.** Discover the date field's range (distinct values of the reporting-month field, or MIN and MAX in two separate calls — one aggregation per field per call). Default every P&L question to the latest complete fiscal year (or trailing 12 closed months) — never an unscoped all-time total: financials tables are multi-year cumulative and mix balance-sheet stock with P&L flow. **Label every output with the period + scenario it covers.**
-> 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in a separate top-level `totals` field beside the rows (`{"data": [...], "totals": {...}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`totals` combines the per-group results rather than re-scanning the rows**, so it is exact exactly when the aggregation is decomposable: SUM (sum of the group sums), COUNT (sum of the group counts), MIN, and MAX. It is **WRONG for AVG** (unweighted mean of the group averages) and **COUNT_UNIQUE** (sum of the per-group distinct counts, so a value recurring across groups is counted once per group) — true average = SUM total ÷ COUNT total (two calls: a field may be aggregated at most once per request); true distinct count = the distinct-values tools. Treat every aggregation type not named exact above — **`UNIQUE_VALUES` included**, whose cross-group de-duplication is unverified (the `COUNT_UNIQUE` behaviour above is evidence the engine may not de-duplicate across groups at all) — as not decomposable: derive it from complete rows or the distinct-values tools, never from `totals`. `totals` is absent on dimension-less aggregations (the single returned row IS the total) and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those two cases is a total obtained by summing complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
-> 5. **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
+> 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in `metadata.totals` beside the rows (`{"data": [...], "metadata": {"totals": {...}}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `metadata.totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`metadata.totals` is exact for every aggregation type** — SUM, COUNT, MIN and MAX, and also AVG and COUNT_UNIQUE — so an AVG or distinct-count grand total may be read from it directly; still aggregate each field at most once per call (a field may be aggregated at most once per request). `metadata.totals` is absent on dimension-less aggregations (the single returned row IS the total), when no group matches (`data` may then hold one grand-total row), and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those cases is a total obtained by summing complete (untruncated) rows. A file answer (`"delivery": "file"`) carries the CSV link in `file` and its grand totals in a top-level `totals` field. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
+> 5. **Truncated results.** Any data operation may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. Truncation keeps the answer's non-row keys, so on aggregations `metadata.totals` is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `metadata.totals` present, a grand total of any aggregation type never requires a re-fetch or chunking by dimension. A truncated response **without** `metadata.totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `metadata.totals`. If the re-run still carries no `metadata.totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
 In particular, never test a control against a budget-named scenario filter without first confirming it exists in the discovered scenario domain — if the plan side lives in a planning-version-like field, route budget-related evidence through that field's versions instead, and record the actual scenario/version used in the evidence package and audit trail.
 
@@ -449,7 +499,7 @@ evidence**:
 
 ### Check Descriptions
 - Each check's objective
-- Query performed (tool + parameters, so the result is reproducible)
+- Query performed (operation + params, so the result is reproducible)
 - Evidence collected
 - Status conclusion (pass/fail/skipped — skips are stated, never faked)
 

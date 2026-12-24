@@ -13,9 +13,9 @@ Generate a comprehensive data-quality Excel workbook for a Finance OS
 table. Works with any table — no pre-configuration required.
 
 > **Tool reality check:** the MCP `profile_numeric_fields` and
-> `profile_categorical_fields` tools are thin wrappers — they return
+> `profile_categorical_fields` operations are thin wrappers — they return
 > baseline aggregates only (SUM/AVG/MIN/MAX/COUNT for numerics,
-> distinct-value samples capped at 5 fields for categoricals). There is
+> distinct count + 10 sample values, ≤5 fields a call, for categoricals). There is
 > no server-side anomaly tool. **This skill computes every finding,
 > severity bucket, and the Data Quality Score client-side.** See
 > `/dr-anomalies` for the per-category recipes; this skill consumes those
@@ -91,6 +91,34 @@ connector. A drill resolves the exact filters behind that cell; a hand-rebuilt q
 approximates them.
 <!-- end:excel-context-preamble -->
 
+## Calling Datarails — discovery mode
+
+This organization reaches Datarails through two tools: `search_operations` and
+`execute_operation` (plus `get_workflow_guide` and `get_connector_status`, which
+you call directly). Match tools by bare name; the server prefix varies by
+surface. Every step below names an **operation**: run it as
+`execute_operation(name="<operation>", params={...})` with the params shown.
+The params are the operation's `input_schema` keys, not the old tool
+arguments — table id is `id`, SDK request bodies go in `body`. If a call
+answers `invalid_params`, fix it from the `input_schema` in the error and retry
+once; if you need an operation not named here, find it with
+`search_operations("<plain words>")`.
+
+- **Aggregations and distinct values return their result in the same call.**
+  `start_aggregation_by_*` / `start_distinct_values_by_*` wait up to ~20 s. If
+  the answer is `{"status": "running", "resume_token": …}`, call the same
+  operation again with `params={"resume_token": "<token>"}` only. There is no
+  handle and no `get_*_result_*` step.
+- **Read the answer's own keys.** Rows are in `data`; aggregation grand totals
+  are in `metadata.totals` (exact for every aggregation type); a file answer
+  (`"delivery": "file"`) has the CSV link in `file` and totals in `totals`. A
+  `truncated: true` answer is an incomplete prefix — never total it.
+- **Business metrics:** always send `aggregation_period` (the operation
+  defaults to `day`). A `semantic_layer_not_enabled` error means fall back to
+  table aggregation.
+- **Filter values are strings**; dates filter only with the advanced
+  `total_range` form, epoch seconds as strings.
+
 ## Design Principles
 
 **General-Purpose**:
@@ -130,17 +158,16 @@ approximates them.
 - **Numeric Analysis**: SUM, AVG, MIN, MAX, COUNT per numeric field (from
   `profile_numeric_fields`) plus a skill-derived range-band outlier
   flag. Std dev and percentiles are not returned by the API and are
-  not reported unless the skill bucketed the field via the aggregation
-  start→poll tools (`start_aggregation_by_*` →
-  `get_aggregation_result_by_*`) (note that in the sheet when present).
+  not reported unless the skill bucketed the field via the
+  `start_aggregation_by_*` operations (note that in the sheet when present).
 - **Categorical Analysis**: Distinct count and sample values from
-  `profile_categorical_fields` (capped at 5 fields per call), plus
-  per-value frequencies derived from the aggregation start→poll tools
-  (`start_aggregation_by_*` → `get_aggregation_result_by_*`) (nulls
+  `profile_categorical_fields` (≤5 fields per call, 10 samples each), plus
+  per-value frequencies derived from the `start_aggregation_by_*`
+  operations (nulls
   appear as the explicit `[null]` bucket; every returned row is a real
   group, so the frequency table needs no total-row exclusion).
 - **Sample Records**: Actual data samples for top findings, fetched
-  via `get_data_by_alias` / `get_data_by_id` after the skill identifies
+  via the `get_data_by_alias` / `get_data_by_id` operations after the skill identifies
   the IDs to pull.
 
 ## Workflow
@@ -149,14 +176,16 @@ approximates them.
 1. Verify connection (if a `datarails-finance-os` connector call fails, guide the user to Connectors UI — this never applies to the Excel-context probe, whose failure is normal detection per the routing preamble)
 2. Resolve the target table (see below) — note **both** its numeric `id` and
    its `alias` (the alias may be empty)
-3. Load that table's fields — if it has an alias, `list_aliased_fields(<alias>)`
-   (business-friendly aliases); otherwise `get_fields_by_id(<table_id>)`
-   (capture each field's numeric `id` — the by-id tools need ids). **Prefer the
+3. Load that table's fields — if it has an alias,
+   `execute_operation(name="list_aliased_fields", params={"name": "<alias>", "lookup_type": "alias", "alias_fields_only": true})`
+   (business-friendly aliases); otherwise
+   `execute_operation(name="get_fields_by_id", params={"id": "<table_id>"})`
+   (capture each field's numeric `id` — the by-id operations need ids). **Prefer the
    alias path when an alias exists.**
 
-> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: `get_fields_by_id(<id>)` returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` tools) when it has one, else by numeric `id` (via the `*_by_id` tools). By-id always works — never abandon the query because the aliased set is thin.
+> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: the `get_fields_by_id` operation (`params={"id": "<table_id>"}`) returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` operations) when it has one, else by numeric `id` (via the `*_by_id` operations). By-id always works — never abandon the query because the aliased set is thin.
 
-> **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
+> **Aggregations and distinct values — one call each.** Run `execute_operation(name="start_aggregation_by_id", params={"id": "<table_id>", "body": {"dimensions": [<field_id>…], "metrics": [{"field_id": <id>, "agg": "COUNT"}], "filters": [{"field_id": <id>, "values": […]}]}})` (alias form: `name="start_aggregation_by_alias"`, `params={"alias": "<alias>", "body": {"dimensions": ["<field alias>"…], "metrics": [{"field": "<field alias>", "agg": "COUNT"}], "filters": [{"name": "<field alias>", "values": […]}]}}`) and `execute_operation(name="start_distinct_values_by_id", params={"id": "<table_id>", "field_id": "<field_id>"})` (alias form: `name="start_distinct_values_by_alias"`, `params={"alias": "<alias>", "field_alias": "<field alias>"}`). The operation waits up to ~20 s and returns the result itself. If it answers `{"status": "running", "resume_token": "<t>"}`, call the **same** operation again with `params={"resume_token": "<t>"}` only — not an error; large jobs may need several re-calls. An `invalid_params` error naming the token means start again without it. Distinct values take no `limit`; trim the returned list client-side if you need fewer.
 
 **Resolve the target table:**
 
@@ -164,31 +193,33 @@ approximates them.
   discovery needed** — the user named the table. This works for any table,
   financial or not; skip straight to loading its fields. (Don't try to
   name-match or look for category values that may not exist on an arbitrary
-  table.) Resolve its alias via `list_data_models` if you want the alias path.
+  table.) Resolve its alias via the `list_data_models` operation
+  (`params={"id": [<table_id int>]}`) if you want the alias path.
 
 - **Otherwise (default / no-arg path):** discover the financials table inline.
   **If you already discovered it earlier in THIS conversation, reuse it.**
-  1. `list_data_models`. Pick the financials table: the one whose name (or
+  1. `execute_operation(name="list_data_models", params={})`. Pick the financials table: the one whose name (or
      alias) matches `/financial|cube|p&?l|ledger|gl/i`; if none match, the
      largest by row count. Note its numeric `id` and its `alias`.
-  2. Load fields with `list_aliased_fields(<alias>)` (if aliased) or
-     `get_fields_by_id(<table_id>)`. The anomaly analysis is field-agnostic —
+  2. Load fields with the `list_aliased_fields` operation
+     (`params={"name": "<alias>", "lookup_type": "alias", "alias_fields_only": true}`,
+     if aliased) or the `get_fields_by_id` operation (`params={"id": "<table_id>"}`). The anomaly analysis is field-agnostic —
      it profiles whatever numeric and categorical fields the schema exposes —
      so no semantic field binding is required here. When per-value frequency,
      null, or duplicate detection needs a grouping dimension, take the
      categorical fields straight from this schema.
   3. If category-aware findings (rare-value, future-dated) need the account
      dimension, collect distinct values via
-     `start_distinct_values_by_alias(<alias>, <account_field>)` (or
-     `start_distinct_values_by_id(<table_id>, <account_field_id>)`) → poll
-     the matching `get_distinct_values_result_by_*(handle)` until ready
-     (async-fetch pattern). If the distinct call errors, fall back to
-     `get_data_by_alias(<alias>, select=[<account_field>], limit=500)` (or the
-     by-id twin) and dedupe.
+     `execute_operation(name="start_distinct_values_by_alias", params={"alias": "<alias>", "field_alias": "<account_field>"})`
+     (or `execute_operation(name="start_distinct_values_by_id", params={"id": "<table_id>", "field_id": "<account_field_id>"})`)
+     — one call; on `status: running` re-call with `{"resume_token": …}`. If
+     the distinct call errors, fall back to
+     `execute_operation(name="get_data_by_alias", params={"alias": "<alias>", "field_names": "<account_field>", "limit": 1000})`
+     (or the by-id twin with `"id": <table_id int>, "field_ids": "<account_field_id>"`)
+     and dedupe the `data` rows.
 
 Aggregation-field failures are handled reactively, not pre-probed: if an
-aggregation start→poll call (`start_aggregation_by_*` →
-`get_aggregation_result_by_*`) 500s on a dimension field, re-inspect the
+`start_aggregation_by_*` operation 500s on a dimension field, re-inspect the
 schema for a sibling and retry; if the alias call fails, fall back to the
 by-id twin; if none works, tell the user which field failed.
 
@@ -225,42 +256,51 @@ produces false findings rather than broader ones:
 
 So in Phase 1, **discover the scenario domain** the same way `/dr-anomalies`
 does — pull distinct values of the scenario-like field
-(`start_distinct_values_by_alias`/`_by_id` → poll the matching result tool);
+(the `start_distinct_values_by_alias`/`_by_id` operation — one call,
+resume_token if still running);
 never assume a scenario name exists. Then either add the scenario field as a
 grouping dimension to the duplicate / rare-value / null-rate aggregates and
 report findings **per scenario**, or scope the scan to the actuals-like
 scenario and say so. Either way the workbook names the scenarios it covers —
 which it cannot do honestly without discovering them first.
 
-1. `profile_numeric_fields(table_id)` — full numeric coverage
-   (SUM/AVG/MIN/MAX/COUNT per numeric field). Treat the result as a
-   starting point, not as classified findings.
-2. `profile_categorical_fields(table_id, fields=[...])` — pass an
-   explicit field list (tool silently caps at 5 per call; loop as
-   needed to cover them all).
+1. `profile_numeric_fields` — call the listed tool if present, else
+   `execute_operation(name="profile_numeric_fields", params={"id": <table_id int>})`
+   — full numeric coverage, answered as `{"fields": {<field>: {"SUM",
+   "AVG", "MIN", "MAX", "COUNT"}}}`. Treat the result as a starting point,
+   not as classified findings.
+2. `profile_categorical_fields` — call the listed tool if present, else
+   `execute_operation(name="profile_categorical_fields", params={"id": <table_id int>, "fields": [...]})`
+   — pass an explicit field list (≤5 fields per call; loop as needed to
+   cover them all). Answer: `{<field>: {"distinct_count",
+   "sample_values"}}`, 10 samples each.
 3. For per-value frequencies, null counts, and duplicate detection:
-   `start_aggregation_by_alias` (preferred) or
-   `start_aggregation_by_id` grouped by the relevant dimension(s) with
-   `COUNT` of a **different dense field** as the metric — never COUNT
-   the grouped dimension itself (see "Reading GROUP BY responses"
-   below) — by-alias `metrics=[{"field": <other_field_alias>, "agg":
-   "COUNT"}]`, by-id `metrics=[{"field_id": <other_field_id>, "agg":
-   "COUNT"}]` → poll the matching `get_aggregation_result_by_alias` /
-   `get_aggregation_result_by_id` with the `handle` until ready
-   (async-fetch pattern). **This is where the actual findings come
-   from** — the profile tools alone can't produce them.
-4. For top-finding row samples: `get_data_by_alias` /
-   `get_data_by_id`. You can filter directly with an advanced condition
-   tree — e.g. comparison `{"name": <amount_alias>, "values":
+   the `start_aggregation_by_alias` (preferred) or
+   `start_aggregation_by_id` operation grouped by the relevant
+   dimension(s) with `COUNT` of a **different dense field** as the metric
+   — never COUNT the grouped dimension itself (see "Reading GROUP BY
+   responses" below) — by-alias `params={"alias": "<alias>", "body":
+   {"dimensions": ["<dim alias>"], "metrics": [{"field":
+   "<other_field_alias>", "agg": "COUNT"}]}}`, by-id `params={"id":
+   "<table_id>", "body": {"dimensions": [<dim_id>], "metrics":
+   [{"field_id": <other_field_id>, "agg": "COUNT"}]}}` — one call; on
+   `status: running` re-call with `{"resume_token": …}`. **This is where
+   the actual findings come from** — the profile operations alone can't
+   produce them.
+4. For top-finding row samples: the `get_data_by_alias` /
+   `get_data_by_id` operations (`limit` ≤1000, rows in `data`). Pass the
+   filter in `filters_array` — you can filter directly with an advanced
+   condition tree — e.g. comparison `{"name": <amount_alias>, "values":
    {"type": "advanced", "val": [{"condition": "gt", "value":
    "<band>"}]}}` to pull outlier rows, or a value-list IN of the
-   offending IDs (`{"name": <id_alias>, "values": [...]}`). Comparisons,
+   offending IDs (`{"name": <id_alias>, "values": [...]}`); by-id filters
+   use `"field_id"` in place of `"name"`. Comparisons,
    ranges, and `is null` are all supported — no need to pre-identify IDs
    purely because the filter API can't express a comparison.
 
-> **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in a separate top-level `totals` field beside the rows (`{"data": [...], "totals": {...}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`totals` combines the per-group results rather than re-scanning the rows**, so it is exact exactly when the aggregation is decomposable: SUM (sum of the group sums), COUNT (sum of the group counts), MIN, and MAX. It is **WRONG for AVG** (unweighted mean of the group averages) and **COUNT_UNIQUE** (sum of the per-group distinct counts, so a value recurring across groups is counted once per group) — true average = SUM total ÷ COUNT total (two calls: a field may be aggregated at most once per request); true distinct count = the distinct-values tools. Treat every aggregation type not named exact above — **`UNIQUE_VALUES` included**, whose cross-group de-duplication is unverified (the `COUNT_UNIQUE` behaviour above is evidence the engine may not de-duplicate across groups at all) — as not decomposable: derive it from complete rows or the distinct-values tools, never from `totals`. `totals` is absent on dimension-less aggregations (the single returned row IS the total) and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those two cases is a total obtained by summing complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
+> **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in `metadata.totals` beside the rows (`{"data": [...], "metadata": {"totals": {...}}}`), computed across **all** groups, not just the returned prefix. (A file answer — `"delivery": "file"` — carries its totals in a top-level `totals` instead.) **For a grand total, read `metadata.totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). `metadata.totals` is **exact for every aggregation type** — SUM, COUNT, MIN, MAX, AVG and COUNT_UNIQUE included — so an AVG grand total may be read directly from it; no SUM ÷ COUNT workaround is needed. A field may still be aggregated at most once per request (one aggregation per field per call). `metadata.totals` is absent on dimension-less aggregations (the single returned row IS the total) and when no group matches (`data` may then hold one grand-total row) — only in those cases is a total read from the rows, and only from a complete (untruncated) response. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
 
-> **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
+> **Truncated results.** Any data operation may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations `metadata.totals` is **unaffected by truncation** (non-row keys survive; computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `metadata.totals` present, a grand total of any aggregation type never requires a re-fetch or chunking by dimension. A truncated response **without** `metadata.totals` cannot answer a grand-total question from its prefix — narrow or chunk by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
 **Phase 2b: Derive findings (client-side)**
 
@@ -275,8 +315,8 @@ not the fiscal-year window the recipes are specified for in
 `/dr-anomalies`** (the borrowed recipes carry their window with them;
 the counts will differ from a `/dr-anomalies` run by design). When tabulating a
 GROUP BY response, every row is a real group — no total row is appended to the
-rows — and the **total-row-count denominator is the response's top-level
-`totals` COUNT when present** (exact even under truncation), else your own sum
+rows — and the **total-row-count denominator is the response's
+`metadata.totals` COUNT when present** (exact even under truncation), else your own sum
 of all group counts (including `[null]`) from a complete response. Null rate =
 the `[null]`-bucket count ÷ that denominator. Bucket by severity using the
 heuristics in that skill. Drop categories the API can't support
@@ -478,15 +518,14 @@ Clamped to 0-100 range
 
 ### Field discovery
 Whichever path resolved the table:
-1. Get the full field list (`list_aliased_fields` if aliased, else
-   `get_fields_by_id`)
+1. Get the full field list (the `list_aliased_fields` operation if aliased,
+   else the `get_fields_by_id` operation)
 2. Identify numeric fields (for range-band / outlier checks) and categorical
    fields (for frequency / null / duplicate checks) from it
 3. For category-aware findings, collect distinct values via the
-   distinct-values start→poll tools (`start_distinct_values_by_*` →
-   `get_distinct_values_result_by_*`) (fall back to
-   sampling rows with `get_data_by_alias` / `get_data_by_id` only if the
-   distinct call errors)
+   `start_distinct_values_by_*` operations (one call each; resume_token if
+   still running) (fall back to sampling rows with the `get_data_by_alias` /
+   `get_data_by_id` operations only if the distinct call errors)
 4. Run analysis
 
 ## Use Cases
@@ -554,4 +593,4 @@ Each report includes:
 - Medium tables (10-100K rows): ~1-2 minutes
 - Large tables (100K+ rows): ~5-10 minutes
 
-Scaling handled automatically via pagination and efficient MCP tools.
+Scaling handled automatically via pagination and efficient MCP operations.

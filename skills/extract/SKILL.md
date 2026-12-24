@@ -9,7 +9,7 @@ argument-hint: "[--output <file>] [--scenario <name>] [--year <YYYY>]"
 
 # Datarails Financial Data Extraction
 
-Extract validated financial data from Finance OS to Excel workbooks. Data is pulled via MCP tools and the workbook is built locally with openpyxl. No server-side rendering.
+Extract validated financial data from Finance OS to Excel workbooks. Data is pulled via MCP operations and the workbook is built locally with openpyxl. No server-side rendering.
 
 The workbook contains:
 - **P&L Data**: Revenue, COGS, Operating Expenses by month
@@ -86,6 +86,34 @@ connector. A drill resolves the exact filters behind that cell; a hand-rebuilt q
 approximates them.
 <!-- end:excel-context-preamble -->
 
+## Calling Datarails — discovery mode
+
+This organization reaches Datarails through two tools: `search_operations` and
+`execute_operation` (plus `get_workflow_guide` and `get_connector_status`, which
+you call directly). Match tools by bare name; the server prefix varies by
+surface. Every step below names an **operation**: run it as
+`execute_operation(name="<operation>", params={...})` with the params shown.
+The params are the operation's `input_schema` keys, not the old tool
+arguments — table id is `id`, SDK request bodies go in `body`. If a call
+answers `invalid_params`, fix it from the `input_schema` in the error and retry
+once; if you need an operation not named here, find it with
+`search_operations("<plain words>")`.
+
+- **Aggregations and distinct values return their result in the same call.**
+  `start_aggregation_by_*` / `start_distinct_values_by_*` wait up to ~20 s. If
+  the answer is `{"status": "running", "resume_token": …}`, call the same
+  operation again with `params={"resume_token": "<token>"}` only. There is no
+  handle and no `get_*_result_*` step.
+- **Read the answer's own keys.** Rows are in `data`; aggregation grand totals
+  are in `metadata.totals` (exact for every aggregation type); a file answer
+  (`"delivery": "file"`) has the CSV link in `file` and totals in `totals`. A
+  `truncated: true` answer is an incomplete prefix — never total it.
+- **Business metrics:** always send `aggregation_period` (the operation
+  defaults to `day`). A `semantic_layer_not_enabled` error means fall back to
+  table aggregation.
+- **Filter values are strings**; dates filter only with the advanced
+  `total_range` form, epoch seconds as strings.
+
 ## Arguments
 
 | Argument | Description | Default |
@@ -114,7 +142,7 @@ to Connectors UI.)
 skip to Step 3.** Discovery is cheap but not free; do it once per
 conversation, then carry the values forward.
 
-1. `list_data_models`. Pick the **financials** table: the one whose name (or
+1. `execute_operation(name="list_data_models", params={})`. Pick the **financials** table: the one whose name (or
    alias) matches `/financial|cube|p&?l|ledger|gl/i`; if none match, the largest
    by row count. Note **both** its numeric `id` (call it `<financials_table_id>`)
    and its `alias` (call it `<financials_alias>`; may be empty). **Prefer the
@@ -124,9 +152,11 @@ conversation, then carry the values forward.
    none does, KPI sheets are built only from whatever metrics live in the
    financials table (or omitted).
 
-2. Fields. If the table has an alias, `list_aliased_fields(<financials_alias>)`;
-   otherwise `get_fields_by_id(<financials_table_id>)` (capture each field's
-   numeric `id` — the by-id tools address fields by id). Bind these by
+2. Fields. If the table has an alias,
+   `execute_operation(name="list_aliased_fields", params={"name": "<financials_alias>", "lookup_type": "alias", "alias_fields_only": true})`;
+   otherwise
+   `execute_operation(name="get_fields_by_id", params={"id": "<financials_table_id>"})`
+   (capture each field's numeric `id` — the by-id operations address fields by id). Bind these by
    case-insensitive match on the field alias/name (respecting the noted type):
    - `<amount_field>`    — numeric: `^amount$` → `transaction_amount` → `value`
    - `<scenario_field>`  — categorical: `^scenario$` → `^version$`
@@ -134,10 +164,11 @@ conversation, then carry the values forward.
    - `<account_l1_field>` — `dr_acc_l1` → `account_l1` → `account group l1` → `account_group_l1`
    - `<account_l2_field>` — `dr_acc_l2` → `account_l2` → `account group l2` → `account_group_l2`
 
-> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: `get_fields_by_id(<id>)` returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` tools) when it has one, else by numeric `id` (via the `*_by_id` tools). By-id always works — never abandon the query because the aliased set is thin.
+> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: the `get_fields_by_id` operation (`params={"id": "<table_id>"}`) returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` operations) when it has one, else by numeric `id` (via the `*_by_id` operations). By-id always works — never abandon the query because the aliased set is thin.
 
-   If `<kpis_table_id>` exists, `list_aliased_fields(<kpis_alias>)` (or
-   `get_fields_by_id(<kpis_table_id>)`) and bind:
+   If `<kpis_table_id>` exists, run `list_aliased_fields` with
+   `params={"name": "<kpis_alias>", "lookup_type": "alias", "alias_fields_only": true}`
+   (or `get_fields_by_id` with `params={"id": "<kpis_table_id>"}`) and bind:
    - `<metric_name_field>` — `^metric$` → `metric_name` → `kpi_name`
    - `<quarter_field>`     — `^quarter$` → `quarter` → the KPI table's date field
    - `<kpi_value_field>`   — numeric: `^value$` → `^amount$`
@@ -146,13 +177,15 @@ conversation, then carry the values forward.
    which field to use, then continue.
 
 3. Find the account category values needed for the P&L and Balance Sheet
-   sections: `start_distinct_values_by_alias(<financials_alias>, <account_l1_field>)`
-   (or `start_distinct_values_by_id(<financials_table_id>, <account_l1_field_id>)`)
-   → poll the matching `get_distinct_values_result_by_alias`/`_by_id(handle)`
-   until ready (async-fetch pattern).
+   sections:
+   `execute_operation(name="start_distinct_values_by_alias", params={"alias": "<financials_alias>", "field_alias": "<account_l1_field>"})`
+   (or `execute_operation(name="start_distinct_values_by_id", params={"id": "<financials_table_id>", "field_id": "<account_l1_field_id>"})`)
+   — the values come back in the same call (on `status: running`, re-call
+   with `params={"resume_token": "<token>"}` only).
    If the distinct call errors, fall back to
-   `get_data_by_alias(<financials_alias>, select=[<account_l1_field>], limit=500)`
-   (or the by-id twin) and collect the distinct values. Match:
+   `execute_operation(name="get_data_by_alias", params={"alias": "<financials_alias>", "field_names": "<account_l1_field>", "limit": 1000})`
+   (or `get_data_by_id` with `params={"id": <financials_table_id>, "field_ids": "<account_l1_field_id>", "limit": 1000}`)
+   and collect the distinct values from `data`. Match:
    - `<revenue_value>` ← `/revenue|sales|income/i`
    - `<cogs_value>`    ← `/cogs|cost of goods|cost of sales|direct cost/i`
    - `<opex_value>`    ← `/operating|opex|expense|sg&a/i`
@@ -168,27 +201,29 @@ conversation, then carry the values forward.
 
 Aggregation-field failures are handled reactively, not pre-probed (see Step 3).
 
-> **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
+> **Long-running operations — one call, resume token.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` return their result in the same `execute_operation` call (the server waits up to ~20 s). If the answer is `{"status": "running", "resume_token": "<t>", ...}`, call `execute_operation` again with the **same name** and `params={"resume_token": "<t>"}` (nothing else) — it is not an error, and large jobs may take several resumes. An `invalid_params` error naming the token means start again without it. There is no handle and no result tool; distinct values take no `limit` (trim the list client-side if you need fewer).
 
 > **Data-scope discovery — run before any aggregate (reuse anything already discovered this conversation).**
-> 1. **Scenario domain.** Pull distinct values of the scenario field (`start_distinct_values_by_alias`/`_by_id` → poll the matching result tool) — never assume a scenario name exists (`Budget` frequently doesn't; many orgs carry only `{Actuals, Forecast}`). For budget/plan questions, if no budget-like scenario exists, look for a planning-version-like field (alias/name matching `/plan|version|cycle|budget/i`) and use its versions as the plan side; if neither exists, say so and offer a comparison across the scenarios that do exist.
+> 1. **Scenario domain.** Pull distinct values of the scenario field (the `start_distinct_values_by_alias` operation, `params={"alias": …, "field_alias": …}`, or `start_distinct_values_by_id`, `params={"id": "<table_id>", "field_id": "<field_id>"}` — one call, resume on `status: running`) — never assume a scenario name exists (`Budget` frequently doesn't; many orgs carry only `{Actuals, Forecast}`). For budget/plan questions, if no budget-like scenario exists, look for a planning-version-like field (alias/name matching `/plan|version|cycle|budget/i`) and use its versions as the plan side; if neither exists, say so and offer a comparison across the scenarios that do exist.
 > 2. **Account grain.** Pull distinct values of each account-hierarchy level field (L0/L1/L2-like). Use the level whose values partition P&L flows into revenue/COGS/opex-like buckets — on many orgs the top level is the balance-sheet equation (ASSET/LIABILITY/EQUITY/INCOME) and P&L line items live one level deeper. For P&L work, scope to P&L flows and exclude balance-sheet buckets; never present asset/liability/equity totals as revenue or expenses.
 > 3. **Period scope.** Discover the date field's range (distinct values of the reporting-month field, or MIN and MAX in two separate calls — one aggregation per field per call). Default every P&L question to the latest complete fiscal year (or trailing 12 closed months) — never an unscoped all-time total: financials tables are multi-year cumulative and mix balance-sheet stock with P&L flow. **Label every output with the period + scenario it covers.**
-> 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in a separate top-level `totals` field beside the rows (`{"data": [...], "totals": {...}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`totals` combines the per-group results rather than re-scanning the rows**, so it is exact exactly when the aggregation is decomposable: SUM (sum of the group sums), COUNT (sum of the group counts), MIN, and MAX. It is **WRONG for AVG** (unweighted mean of the group averages) and **COUNT_UNIQUE** (sum of the per-group distinct counts, so a value recurring across groups is counted once per group) — true average = SUM total ÷ COUNT total (two calls: a field may be aggregated at most once per request); true distinct count = the distinct-values tools. Treat every aggregation type not named exact above — **`UNIQUE_VALUES` included**, whose cross-group de-duplication is unverified (the `COUNT_UNIQUE` behaviour above is evidence the engine may not de-duplicate across groups at all) — as not decomposable: derive it from complete rows or the distinct-values tools, never from `totals`. `totals` is absent on dimension-less aggregations (the single returned row IS the total) and may be absent on responses cached before the rollout (cache TTL ≤ 7 days) — only in those two cases is a total obtained by summing complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
-> 5. **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
+> 4. **Reading GROUP BY responses.** Each response returns **exactly one row per requested group** — no subtotal rows and no grand-total row mixed into the `data` list; grand totals arrive in `metadata.totals` beside the rows (`{"data": [...], "metadata": {"totals": {...}}}`), computed across **all** groups, not just the returned prefix. **For a grand total, read `metadata.totals` — never sum the rows when the response carries `truncated: true`** (summing the returned prefix silently under-counts; dev repro: 474 of 31,455 rows summed to 21% of the true total). **`metadata.totals` is exact for every aggregation type** — SUM, COUNT, MIN, MAX, AVG and COUNT_UNIQUE alike — so an AVG or COUNT_UNIQUE grand total is read directly from it; no SUM ÷ COUNT workaround is needed. A field may still be aggregated at most once per request (one aggregation per field per call). `metadata.totals` is absent on dimension-less aggregations (the single returned row IS the total) and when no group matches (`data` may then hold one grand-total row) — only in those cases is a total obtained from the complete (untruncated) rows. Null groups arrive explicitly labeled `[null]` and are real groups; read null counts from that bucket. **Defensive filter:** keep only rows in which **every requested dimension key is present** — a roll-up row *omits* one or more keys entirely, whereas a genuine null is *present* with the value `[null]`. On a correct response this is a no-op; it guards against a stale cached response still carrying legacy subtotal and grand-total rows, each of which equals the whole total and would inflate any sum. When COUNT-ing rows per group, aggregate a different field than the GROUP BY dimension itself — a same-field COUNT of the grouped dimension can 500.
+> 5. **Truncated results.** Any data operation may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations `metadata.totals` is **unaffected by truncation** (an oversized answer keeps its non-row keys and cuts only the row list) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `metadata.totals` present, a grand total of any aggregation type never requires a re-fetch or chunking by dimension. A truncated response **without** `metadata.totals` cannot answer a grand-total question from its prefix. Re-run the aggregation **once**; if the re-run still carries no `metadata.totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
 ### Step 3: Fetch Data via MCP
 
 Aggregation-first. Run in parallel where possible. Use the alias path
-(`start_aggregation_by_alias`) when `<financials_alias>` exists; otherwise the
-by-id twin (`start_aggregation_by_id`).
+(the `start_aggregation_by_alias` operation) when `<financials_alias>` exists;
+otherwise the by-id operation (`start_aggregation_by_id`, `params={"id":
+"<financials_table_id>", "body": {...}}` with field ids). Each returns its
+result in the same call; on `status: running` re-call with the `resume_token`.
 
-1. **Monthly P&L** — `start_aggregation_by_alias(<financials_alias>,
-   dimensions=[<account_l1_field>, <account_l2_field>, <month_field>],
-   metrics=[{"field": <amount_field>, "agg": "SUM"}], filters=[{"name":
-   <scenario_field>, "values": [<--scenario> or <discovered actuals-like scenario>], "is_excluded":
-   false}])` → poll `get_aggregation_result_by_alias(handle)` until ready
-   (async-fetch pattern). First validate the scenario against the domain from the
+1. **Monthly P&L** — `execute_operation(name="start_aggregation_by_alias",
+   params={"alias": "<financials_alias>", "body": {"dimensions":
+   ["<account_l1_field>", "<account_l2_field>", "<month_field>"], "metrics":
+   [{"field": "<amount_field>", "agg": "SUM"}], "filters": [{"name":
+   "<scenario_field>", "values": ["<--scenario> or <discovered actuals-like scenario>"],
+   "is_excluded": false}]}})`. First validate the scenario against the domain from the
    data-scope discovery — if it isn't there, list the scenarios that do exist
    and ask rather than running an empty extract. Scope to `--year` with an
    advanced date filter (see below) or by filtering the `<month_field>`
@@ -199,11 +234,13 @@ by-id twin (`start_aggregation_by_id`).
    <account_l2_field>, <month_field>]`, filtered client-side to the balance-sheet
    account categories found in Step 2.3.
 3. **Quarterly KPIs** — only if `<kpis_table_id>` was found:
-   `start_aggregation_by_alias(<kpis_alias>, dimensions=[<metric_name_field>,
-   <quarter_field>], metrics=[{"field": <kpi_value_field>, "agg": "SUM"}], …)`
-   → poll `get_aggregation_result_by_alias(handle)` until ready (async-fetch
-   pattern) (or the by-id twins), for `--year` and the prior year (for YoY). For named
-   KPIs that aren't in a table (e.g. ARR), call `list_business_metrics` to
+   `execute_operation(name="start_aggregation_by_alias", params={"alias":
+   "<kpis_alias>", "body": {"dimensions": ["<metric_name_field>", "<quarter_field>"],
+   "metrics": [{"field": "<kpi_value_field>", "agg": "SUM"}], "filters": […]}})`
+   (or `start_aggregation_by_id` with `params={"id": "<kpis_table_id>", "body": {…}}`),
+   for `--year` and the prior year (for YoY). For named
+   KPIs that aren't in a table (e.g. ARR), run
+   `execute_operation(name="list_business_metrics", params={})` to
    check whether the org defines them as populated metrics — but this skill's
    toolset reads KPI *values* only from tables, so a KPI found in neither the
    KPI table nor the P&L-derivable grain is **omitted** from the workbook
@@ -211,15 +248,15 @@ by-id twin (`start_aggregation_by_id`).
    SaaS metric by aggregating the P&L.
 4. **Distinct values for validation** — derive the distinct `<scenario_field>`,
    `<month_field>`, and `<account_l1_field>` values from the aggregation results,
-   or run the distinct-values start→poll tools (`start_distinct_values_by_alias`
-   / `start_distinct_values_by_id` → the matching result tool) directly,
+   or run the distinct-values operations (`start_distinct_values_by_alias`
+   / `start_distinct_values_by_id`, one call each) directly,
    to confirm the extract covers the expected dimensions.
 
 **Reading the responses:** apply rule 4 of the data-scope discovery to every
 aggregation payload — every row is a real group and no total row is appended
 to the rows. Monthly totals, subtotals, and YoY math come from your own sum of
 complete rows (never a truncated prefix — narrow and re-fetch); grand totals
-for the validation sheet read from the top-level `totals` field. Treat
+for the validation sheet read from `metadata.totals`. Treat
 `[null]` groups as their own explicit
 bucket.
 
@@ -240,16 +277,18 @@ bucket.
 isn't usable as a dimension for this client. Re-inspect the Step 2 schema for
 a sibling account-level field from the discovered schema (orgs often carry
 in-between levels, or an `account_group_l1`-style alternative)
-and retry with it. If the alias call errors, retry the by-id twin. If no sibling
+and retry with it. If the alias call errors, retry the by-id operation. If no sibling
 works, tell the user which field failed.
 
-Auto-refresh tokens are handled by the MCP layer; fall back to
-`get_data_by_alias` / `get_data_by_id` with paging only if aggregation fails
+Auto-refresh tokens are handled by the MCP layer; fall back to the
+`get_data_by_alias` / `get_data_by_id` operations with paging (`limit` ≤ 1000
+plus `offset`; `filters_array` for filters, `field_names` / `field_ids` as
+comma-separated text) only if aggregation fails
 outright. On `"truncated": true`, the returned rows are an incomplete prefix —
 narrow the query per the `guidance` (more filters / fewer columns / lower
 limit+offset paging) and re-fetch; never present the prefix as complete. (When
-only a grand total is needed — e.g. for the validation sheet — read the
-top-level `totals` field instead of re-fetching; see preamble item 5.)
+only a grand total is needed — e.g. for the validation sheet — read
+`metadata.totals` instead of re-fetching; see preamble item 5.)
 
 ### Step 4: Build the Workbook Locally
 
@@ -263,7 +302,7 @@ If openpyxl is missing:
 
 ## Sheets to Generate
 
-> **Render only KPIs you can source.** A KPI may come from (a) the org's metric catalog — `list_business_metrics` (ungated) for discovery; the `get_business_metric_*` data tools are feature-gated and may be absent, and USER-kind metrics often return empty — or (b) aggregation over the discovered P&L grain (revenue, expense buckets, gross/operating margin when COGS/OpEx-like buckets exist). SaaS/unit-economics metrics (ARR, MRR, churn, LTV, CAC, burn, runway, NRR) are **not** derivable from a P&L table — include them only if discovered as populated metrics; otherwise omit the card/slide entirely. Never render a placeholder, estimate, or fabricated value for a KPI you could not source.
+> **Render only KPIs you can source.** A KPI may come from (a) the org's metric catalog — the `list_business_metrics` operation (ungated) for discovery; the `get_business_metric_*` data operations are feature-gated and may answer `semantic_layer_not_enabled`, and USER-kind metrics often return empty — or (b) aggregation over the discovered P&L grain (revenue, expense buckets, gross/operating margin when COGS/OpEx-like buckets exist). SaaS/unit-economics metrics (ARR, MRR, churn, LTV, CAC, burn, runway, NRR) are **not** derivable from a P&L table — include them only if discovered as populated metrics; otherwise omit the card/slide entirely. Never render a placeholder, estimate, or fabricated value for a KPI you could not source.
 
 1. **Summary**
    - Year, scenario, generation timestamp.

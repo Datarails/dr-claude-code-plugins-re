@@ -2,6 +2,12 @@
 
 Analyze financial data, detect anomalies, and build FP&A reports directly in Claude — connected live to your Datarails Finance OS.
 
+> **Discovery-mode skill set.** These skills are written for an organization whose Datarails
+> connector offers `search_operations` and `execute_operation` (the `mcp__sdk_discovery_tools`
+> flag) instead of the named data tools. Every data step runs an operation through
+> `execute_operation`. See [docs/discovery-mode.md](docs/discovery-mode.md) for the operation
+> map and what behaves differently.
+
 ## Install
 
 ### Claude Desktop (Cowork)
@@ -128,7 +134,7 @@ Handled automatically via **OAuth 2.0 + PKCE** when the connector is first used 
 | "Not authenticated" | Disconnect and reconnect the Datarails connector |
 | Skill picked the wrong table/field | Skills discover your financials table and fields automatically; if it guesses wrong, tell it which to use and it continues — there's no profile to configure |
 | Commands not showing | Restart Claude Desktop / Claude Code, and check the plugin is enabled (`/plugin`) |
-| Slow extraction | Row-by-row extraction pages 500 rows at a time and can take minutes on large tables; summary skills use aggregation, which returns in seconds |
+| Slow extraction | Row-by-row extraction pages up to 1,000 rows at a time and can take minutes on large tables; summary skills use aggregation, which returns in seconds |
 
 See [SETUP.md](SETUP.md) for detailed setup and troubleshooting, or the [Getting Started Guide](docs/guides/GETTING_STARTED.md) for a ~15-minute hands-on walkthrough.
 

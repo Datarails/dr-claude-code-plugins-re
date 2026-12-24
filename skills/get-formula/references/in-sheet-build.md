@@ -81,7 +81,9 @@ artifacts in `workbook.names` — a hidden `_xleta.VALUE` resolving to `#NAME?`,
 `_xleta.*` name you created; leave `_xlfn.*` alone, as Excel manages those.
 
 **Step 2 — register through the bridge.** Resolve the `functionId` for `<value_function>`
-from the connector's `list_xl_functions` (it carries the owning `template`, so you can
+from the connector's `list_xl_functions` operation —
+`execute_operation(name="list_xl_functions", params={"template_id": <financials_table_id>})`
+(it carries the owning `template`, so you can
 confirm the function belongs to `<financials_table_id>`) or from `agent.list_functions`.
 Then send **`add_function_by_id`**, **confirming first** — it is on the
 confirm-before-mutating list in the Excel Context Contract.

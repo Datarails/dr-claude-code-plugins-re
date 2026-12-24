@@ -25,6 +25,34 @@ Generate Excel workbooks containing DR.GET formulas that pull live financial dat
 > Excel recalc (it does not pull Datarails data). File mode is exempt: those formulas populate
 > when the user opens the file with the add-in.
 
+## Calling Datarails — discovery mode
+
+This organization reaches Datarails through two tools: `search_operations` and
+`execute_operation` (plus `get_workflow_guide` and `get_connector_status`, which
+you call directly). Match tools by bare name; the server prefix varies by
+surface. Every step below names an **operation**: run it as
+`execute_operation(name="<operation>", params={...})` with the params shown.
+The params are the operation's `input_schema` keys, not the old tool
+arguments — table id is `id`, SDK request bodies go in `body`. If a call
+answers `invalid_params`, fix it from the `input_schema` in the error and retry
+once; if you need an operation not named here, find it with
+`search_operations("<plain words>")`.
+
+- **Aggregations and distinct values return their result in the same call.**
+  `start_aggregation_by_*` / `start_distinct_values_by_*` wait up to ~20 s. If
+  the answer is `{"status": "running", "resume_token": …}`, call the same
+  operation again with `params={"resume_token": "<token>"}` only. There is no
+  handle and no `get_*_result_*` step.
+- **Read the answer's own keys.** Rows are in `data`; aggregation grand totals
+  are in `metadata.totals` (exact for every aggregation type); a file answer
+  (`"delivery": "file"`) has the CSV link in `file` and totals in `totals`. A
+  `truncated: true` answer is an incomplete prefix — never total it.
+- **Business metrics:** always send `aggregation_period` (the operation
+  defaults to `day`). A `semantic_layer_not_enabled` error means fall back to
+  table aggregation.
+- **Filter values are strings**; dates filter only with the advanced
+  `total_range` form, epoch seconds as strings.
+
 ## Arguments
 
 | Argument | Description | Default |
@@ -216,8 +244,8 @@ surface, and a run that ends in a file is not the deliverable that mode produces
 
 #### Step 1: Verify Authentication
 ```
-If a datarails-finance-os connector call fails with a connection error, guide the
-user to connect via Connectors UI.
+If a datarails-finance-os connector call (search_operations / execute_operation)
+fails with a connection error, guide the user to connect via Connectors UI.
 ```
 
 **Scope:** this applies to the MCP connector calls from Step 2 onward. It does **not**
@@ -231,16 +259,17 @@ earlier in THIS conversation, reuse them — skip to Phase 2.** Discovery is
 cheap but not free; do it once per conversation, then carry the values
 forward.
 
-1. `list_data_models`. Pick the financials table: the one whose name (or
+1. `execute_operation(name="list_data_models", params={})`. Pick the financials table: the one whose name (or
    alias) matches `/financial|cube|p&?l|ledger|gl/i`; if none match, the
    largest by row count. Note **both** its numeric `id` (call it
    `<financials_table_id>`) and its `alias` (call it `<financials_alias>`; the
    alias may be empty). **Prefer the alias path when an alias exists** —
    friendlier field names, far fewer tokens.
 
-2. Fields. If the table has an alias, `list_aliased_fields(<financials_alias>)`;
-   otherwise `get_fields_by_id(<financials_table_id>)` (capture each field's
-   numeric `id` — the by-id tools address fields by id). From the fields, bind
+2. Fields. If the table has an alias,
+   `execute_operation(name="list_aliased_fields", params={"name": "<financials_alias>", "lookup_type": "alias", "alias_fields_only": true})`;
+   otherwise `execute_operation(name="get_fields_by_id", params={"id": "<financials_table_id>"})`
+   (capture each field's numeric `id` — the by-id operations address fields by id). From the fields, bind
    these by case-insensitive match on the field alias/name (respecting the
    noted type). Only the fields this skill actually puts into formulas are
    needed:
@@ -260,7 +289,7 @@ forward.
    - `<cycle_field>`      — `scenario cycle` → `scenario_cycle`
    - `<planning_field>`   — `planning scenario` → `planning_scenario`
 
-> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: `get_fields_by_id(<id>)` returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` tools) when it has one, else by numeric `id` (via the `*_by_id` tools). By-id always works — never abandon the query because the aliased set is thin.
+> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: `execute_operation(name="get_fields_by_id", params={"id": "<financials_table_id>"})` returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` operations) when it has one, else by numeric `id` (via the `*_by_id` operations). By-id always works — never abandon the query because the aliased set is thin.
 
    **Also collect the whole account-level ladder, not just the default.** Which level
    the P&L is cut at is the user's call (Step 6.5), so bind a *set* —
@@ -285,13 +314,15 @@ forward.
    detail`; if they're absent and the requested report type doesn't use them,
    ignore them.
 
-3. Discover the DR.GET function token. `list_xl_functions`. Each entry's
+3. Discover the DR.GET function token.
+   `execute_operation(name="list_xl_functions", params={"template_id": <financials_table_id>})`
+   (page with `cursor` / `limit` if the answer says there is more). Each entry's
    `name` is the exact token DR.GET expects as its **first** argument
    (`=DR.GET(<FunctionName>, "[Dimension]", CellRef, …)`), and its
    `template.id` is the owning table — match the function whose `template`
    resolves to `<financials_table_id>`, and bind its `name` as
    `<value_function>`. Most environments name it `Value`; do not assume that —
-   use the discovered token. (If `list_xl_functions` returns nothing usable,
+   use the discovered token. (If the `list_xl_functions` operation returns nothing usable,
    fall back to `Value`, the canonical default the add-in resolves.) Wherever
    this skill writes the literal `Value` token below, substitute
    `<value_function>`; the defined-name guidance in the Syntax Reference
@@ -313,9 +344,9 @@ fails, fall back to the by-id twin.
 
 **CRITICAL: Every value used in a DR.GET formula must be validated against the live Datarails table.**
 
-> **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
+> **Aggregations and distinct values return in one call.** `execute_operation` on `start_aggregation_by_id`/`_by_alias` or `start_distinct_values_by_id`/`_by_alias` waits up to ~20 s and returns the result itself. If it answers `{"status": "running", "resume_token": "<t>"}`, call the same operation again with `params={"resume_token": "<t>"}` and nothing else — it is not an error, and large jobs may take several re-calls. An `invalid_params` error naming the token means start again without it. Distinct values have no `limit`; the whole value set comes back.
 
-> **Truncated results.** Any data tool may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations the top-level `totals` field is **unaffected by truncation** (computed across all groups, not just the returned prefix) — read grand totals from it instead of re-fetching. Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `totals` present, a SUM/COUNT/MIN/MAX grand total never requires a re-fetch or chunking by dimension (AVG, COUNT_UNIQUE and UNIQUE_VALUES never read `totals` — true average = SUM total ÷ COUNT total from two calls; true distinct count = the distinct-values tools). A truncated response **without** `totals` (pre-rollout cache) cannot answer a grand-total question from its prefix. Re-run the aggregation **once** — a fresh run may miss the stale entry and return `totals`. If the re-run still carries no `totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
+> **Truncated results.** Any data operation may return `{"data": [...], "truncated": true, "total_rows": N, "returned_rows": M, "guidance": "..."}` when the result exceeds the response size limit (~50 KB). The `data` prefix is **incomplete** — never compute totals, shares, or trends from it, and never present it as the full result. On aggregations `metadata.totals` is **unaffected by truncation** (computed across all groups, not just the returned prefix) and **exact for every aggregation type**, AVG and COUNT_UNIQUE included — read grand totals from it instead of re-fetching. (With no dimensions there is no `metadata.totals`: the single row is the total.) Narrow the query (fewer dimensions, more filters, fewer selected columns — or a business metric for a named KPI) and re-fetch **only when the rows themselves are needed** beyond the cap; with `metadata.totals` present, a grand total never requires a re-fetch or chunking by dimension. A truncated response **without** `metadata.totals` cannot answer a grand-total question from its prefix. Re-run the aggregation **once**; if the re-run still carries no `metadata.totals`, stop re-running and fall back to narrowing or chunking by dimension until the responses are complete, then sum those rows. Never total the prefix.
 
 #### Step 3: Discover Account Hierarchy
 
@@ -323,7 +354,7 @@ Use the financials table (alias or id) and the fields discovered in Step 2.
 
 **Run the distinct call across `<account_level_candidates>`, not just the default field.**
 Step 6.5a offers the user each level *with the row count it would produce*, and these are
-those counts — one `start_distinct_values_*` per candidate, the same call shown below. It
+those counts — one `start_distinct_values_*` operation per candidate, the same call shown below. It
 is a handful of cheap parallel calls, and without them the question degenerates into asking
 someone to pick a field name blind. If a candidate's call errors, drop it from the offered
 list rather than guessing its size — and if only one candidate survives, skip 6.5a's
@@ -332,26 +363,26 @@ question and say which level you used.
 Discover the account values directly from the distinct-values API:
 ```
 # Alias path (preferred)
-start_distinct_values_by_alias(<financials_alias>, <account_l1_5_field>)
-start_distinct_values_by_alias(<financials_alias>, <account_l2_field>)
+execute_operation(name="start_distinct_values_by_alias", params={"alias": "<financials_alias>", "field_alias": "<account_l1_5_field>"})
+execute_operation(name="start_distinct_values_by_alias", params={"alias": "<financials_alias>", "field_alias": "<account_l2_field>"})
 # By-id fallback (no alias)
-start_distinct_values_by_id(<financials_table_id>, <account_l1_5_field_id>)
-# → poll get_distinct_values_result_by_alias(handle) / get_distinct_values_result_by_id(handle) until ready (async-fetch pattern)
+execute_operation(name="start_distinct_values_by_id", params={"id": "<financials_table_id>", "field_id": "<account_l1_5_field_id>"})
+# → result in the same call; on {"status": "running", "resume_token": t} re-call the same name with params={"resume_token": t}
 ```
 If a distinct call errors, fall back to sampling rows and collect the values
 client-side:
 ```
-get_data_by_alias(<financials_alias>, select=[<account_l1_5_field>, <account_l2_field>], limit=500)
-#   (or get_data_by_id(<financials_table_id>, select=[<account_l1_5_field_id>, ...], limit=500))
+execute_operation(name="get_data_by_alias", params={"alias": "<financials_alias>", "field_names": "<account_l1_5_field>,<account_l2_field>", "limit": 1000})
+#   (or execute_operation(name="get_data_by_id", params={"id": <financials_table_id>, "field_ids": "<account_l1_5_field_id>,<account_l2_field_id>", "limit": 1000}))
 #   → distinct <account_l1_5_field> values, distinct <account_l2_field> values
 ```
 
 If you need exact totals or a fuller value set, aggregation also surfaces the
 distinct values as group keys:
 ```
-start_aggregation_by_alias(<financials_alias>, dimensions=[<account_l1_5_field>], metrics=[{"field": <amount_field>, "agg": "SUM"}])
-#   (or start_aggregation_by_id(<financials_table_id>, dimensions=[<account_l1_5_field_id>], metrics=[{"field_id": <amount_field_id>, "agg": "SUM"}]))
-# → poll get_aggregation_result_by_alias(handle) (or get_aggregation_result_by_id) until ready (async-fetch pattern)
+execute_operation(name="start_aggregation_by_alias", params={"alias": "<financials_alias>", "body": {"dimensions": ["<account_l1_5_field>"], "metrics": [{"field": "<amount_field>", "agg": "SUM"}]}})
+#   (or execute_operation(name="start_aggregation_by_id", params={"id": "<financials_table_id>", "body": {"dimensions": [<account_l1_5_field_id>], "metrics": [{"field_id": <amount_field_id>, "agg": "SUM"}]}}))
+# → result in the same call; on {"status": "running", "resume_token": t} re-call the same name with params={"resume_token": t}
 ```
 (If this 500s on `<account_l1_5_field>`, swap to a sibling per Step 2's
 reactive-retry note; if the alias call fails, fall back to the by-id twin.)
@@ -359,15 +390,15 @@ reactive-retry note; if the alias call fails, fall back to the by-id twin.)
 #### Step 4: Discover Scenario Values
 
 Collect the distinct values for the scenario dimensions with
-`start_distinct_values_by_alias(<financials_alias>, <scenario_field>)` (or the
-by-id twin) → poll `get_distinct_values_result_by_alias(handle)` until ready
-(async-fetch pattern). For `--type budget` / `--type variance` you also need
+`execute_operation(name="start_distinct_values_by_alias", params={"alias": "<financials_alias>", "field_alias": "<scenario_field>"})`
+(or the by-id twin, `params={"id": "<financials_table_id>", "field_id": "<scenario_field_id>"}`)
+— one call; re-call with the `resume_token` only if it answers `running`. For `--type budget` / `--type variance` you also need
 `<cycle_field>` and `<planning_field>` values; do the same distinct call for
 each, or confirm them via aggregation:
 ```
-start_aggregation_by_alias(<financials_alias>, dimensions=[<scenario_field>], metrics=[{"field": <amount_field>, "agg": "SUM"}])
-#   (or start_aggregation_by_id(<financials_table_id>, dimensions=[<scenario_field_id>], metrics=[{"field_id": <amount_field_id>, "agg": "SUM"}]))
-# → poll get_aggregation_result_by_alias(handle) (or get_aggregation_result_by_id) until ready (async-fetch pattern)
+execute_operation(name="start_aggregation_by_alias", params={"alias": "<financials_alias>", "body": {"dimensions": ["<scenario_field>"], "metrics": [{"field": "<amount_field>", "agg": "SUM"}]}})
+#   (or execute_operation(name="start_aggregation_by_id", params={"id": "<financials_table_id>", "body": {"dimensions": [<scenario_field_id>], "metrics": [{"field_id": <amount_field_id>, "agg": "SUM"}]}}))
+# → result in the same call; on {"status": "running", "resume_token": t} re-call the same name with params={"resume_token": t}
 # and likewise for <cycle_field>, <planning_field> when the report type uses them
 ```
 
@@ -379,17 +410,20 @@ For `--type detail`, discover which child values belong to which parent. The **p
 ```
 # For each L1.5 value, find which L2 values belong to it
 # (<actuals_scenario> = the actuals-like scenario value discovered in Step 4)
-start_aggregation_by_alias(
-  <financials_alias>,
-  dimensions=[<account_l1_5_field>, <account_l2_field>],
-  metrics=[{"field": <amount_field>, "agg": "COUNT"}],
-  filters=[{"name": <scenario_field>, "values": [<actuals_scenario>], "is_excluded": false}]
-)
-#   (by-id twin: start_aggregation_by_id(<financials_table_id>,
-#    dimensions=[<account_l1_5_field_id>, <account_l2_field_id>],
-#    metrics=[{"field_id": <amount_field_id>, "agg": "COUNT"}],
-#    filters=[{"field_id": <scenario_field_id>, "values": [<actuals_scenario>]}]))
-# → poll get_aggregation_result_by_alias(handle) (or get_aggregation_result_by_id) until ready (async-fetch pattern)
+execute_operation(name="start_aggregation_by_alias", params={
+  "alias": "<financials_alias>",
+  "body": {
+    "dimensions": ["<account_l1_5_field>", "<account_l2_field>"],
+    "metrics": [{"field": "<amount_field>", "agg": "COUNT"}],
+    "filters": [{"name": "<scenario_field>", "values": ["<actuals_scenario>"]}]
+  }
+})
+#   (by-id twin: execute_operation(name="start_aggregation_by_id", params={
+#    "id": "<financials_table_id>",
+#    "body": {"dimensions": [<account_l1_5_field_id>, <account_l2_field_id>],
+#             "metrics": [{"field_id": <amount_field_id>, "agg": "COUNT"}],
+#             "filters": [{"field_id": <scenario_field_id>, "values": ["<actuals_scenario>"], "is_excluded": false}]}}))
+# → result in the same call; on {"status": "running", "resume_token": t} re-call the same name with params={"resume_token": t}
 ```
 
 For Report_Field detail, also map L2 → Report_Field relationships.
@@ -435,7 +469,7 @@ answer for most summary P&Ls. Offer the rest of `<account_level_candidates>` alo
 **with the row count each would produce**, so the choice is concrete rather than a guess
 about someone else's naming convention. You already have those counts: they are the
 distinct-value sets from Step 3, so extend Step 3's distinct call across the candidates
-(it is one `start_distinct_values_*` per field, the same call you already make).
+(it is one `start_distinct_values_*` operation per field, the same call you already make).
 
 Present it as the shape of the report, not as a schema quiz — illustrative, your org's
 ladder and counts will differ:
@@ -638,8 +672,8 @@ contract — bare cell, same `<value_function>`, same reference discipline.
 
 **What is *not* settled here is its date semantics** — which date argument anchors the
 year, and whether it follows the fiscal or calendar year. Do not guess: take the signature
-from the catalog you fetched via `agent.get_skill`, or from the connector's
-`list_xl_functions` entry. If neither states it, use the fallback below and say why.
+from the catalog you fetched via `agent.get_skill`, or from the function's entry in the
+`list_xl_functions` operation (`execute_operation(name="list_xl_functions", params={"template_id": <financials_table_id>, "include_full": true})`). If neither states it, use the fallback below and say why.
 
 **Fallback — monthly helpers plus `SUMIFS`.** Build the YTD column from ordinary `DR.GET`
 cells rather than a function whose semantics you could not confirm:

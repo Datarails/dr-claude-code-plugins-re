@@ -78,11 +78,14 @@ The openpyxl defined-name step is **file mode only**.
   moved, and use the scoped command next time.
 
 **A distinct-values call errors**
-- Use `start_distinct_values_by_alias` / `start_distinct_values_by_id` → poll
-  the matching `get_distinct_values_result_by_*` tool until ready (async-fetch
-  pattern). If a call errors, the skill falls back to sampling rows
-  (`get_data_by_alias` / `get_data_by_id`, small limit) or aggregation group
-  keys for value discovery.
+- Use `execute_operation(name="start_distinct_values_by_alias", params={"alias": …, "field_alias": …})`
+  / `execute_operation(name="start_distinct_values_by_id", params={"id": "<table_id>", "field_id": "<field_id>"})`.
+  The result comes back in the same call; an answer of `{"status": "running", "resume_token": …}`
+  means re-call the same operation with `params={"resume_token": "<token>"}` only — not an
+  error. An `invalid_params` error naming the token means start again without it. If the
+  call itself errors, the skill falls back to sampling rows (the `get_data_by_alias` /
+  `get_data_by_id` operations, `field_names` / `field_ids` comma-separated, `limit` ≤ 1000)
+  or aggregation group keys for value discovery.
 
 **Missing dimension values**
 - The live data may not contain all expected categories

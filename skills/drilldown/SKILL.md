@@ -19,6 +19,34 @@ Drill into any cell that contains Datarails data to see the underlying line-item
 
 **Requirements (fallback path only):** the MCP/openpyxl workflow requires Python with openpyxl to read Excel formulas. If not installed, run `pip install openpyxl`. The fallback path runs in Claude Code (not Cowork). The Excel-context path needs no Python.
 
+## Calling Datarails — discovery mode
+
+This organization reaches Datarails through two tools: `search_operations` and
+`execute_operation` (plus `get_workflow_guide` and `get_connector_status`, which
+you call directly). Match tools by bare name; the server prefix varies by
+surface. Every step below names an **operation**: run it as
+`execute_operation(name="<operation>", params={...})` with the params shown.
+The params are the operation's `input_schema` keys, not the old tool
+arguments — table id is `id`, SDK request bodies go in `body`. If a call
+answers `invalid_params`, fix it from the `input_schema` in the error and retry
+once; if you need an operation not named here, find it with
+`search_operations("<plain words>")`.
+
+- **Aggregations and distinct values return their result in the same call.**
+  `start_aggregation_by_*` / `start_distinct_values_by_*` wait up to ~20 s. If
+  the answer is `{"status": "running", "resume_token": …}`, call the same
+  operation again with `params={"resume_token": "<token>"}` only. There is no
+  handle and no `get_*_result_*` step.
+- **Read the answer's own keys.** Rows are in `data`; aggregation grand totals
+  are in `metadata.totals` (exact for every aggregation type); a file answer
+  (`"delivery": "file"`) has the CSV link in `file` and totals in `totals`. A
+  `truncated: true` answer is an incomplete prefix — never total it.
+- **Business metrics:** always send `aggregation_period` (the operation
+  defaults to `day`). A `semantic_layer_not_enabled` error means fall back to
+  table aggregation.
+- **Filter values are strings**; dates filter only with the advanced
+  `total_range` form, epoch seconds as strings.
+
 ## Arguments
 
 | Argument | Description | Default |
@@ -246,26 +274,27 @@ mappings it needs inline. **If you already discovered them earlier in THIS
 conversation, reuse them — skip to Step 3.2.** Discovery is cheap but not
 free; do it once per conversation, then carry the values forward.
 
-1. `list_data_models`. Pick the financials table: the one whose name (or
+1. `execute_operation(name="list_data_models", params={})`. Pick the financials table: the one whose name (or
    alias) matches `/financial|cube|p&?l|ledger|gl/i`; if none match, the
    largest by row count. Note **both** its numeric `id` (call it
    `<financials_table_id>`) and its `alias` (may be empty). **Prefer the alias
    path when an alias exists** — friendlier field names, far fewer tokens.
 
-2. Fields. If the table has an alias, `list_aliased_fields(<alias>)`;
-   otherwise `get_fields_by_id(<financials_table_id>)` (capture each field's
-   numeric `id` — the by-id tools address fields by id). From the fields, bind
+2. Fields. If the table has an alias,
+   `execute_operation(name="list_aliased_fields", params={"name": "<alias>", "lookup_type": "alias", "alias_fields_only": true})`;
+   otherwise `execute_operation(name="get_fields_by_id", params={"id": "<financials_table_id>"})`
+   (capture each field's numeric `id` — the by-id operations address fields by id). From the fields, bind
    the ones this skill uses by case-insensitive match on the alias/name
    (respecting the noted type):
    - `<amount_field>` — numeric: `^amount$` → `transaction_amount` → `value`
      (the metric the breakdown sums)
    - the categorical fields you'll break down by (see Step 3.2)
 
-> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: `get_fields_by_id(<id>)` returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` tools) when it has one, else by numeric `id` (via the `*_by_id` tools). By-id always works — never abandon the query because the aliased set is thin.
+> **Alias coverage is per field, not per table.** A table having an alias does *not* mean its fields are aliased — real orgs often expose only a handful of aliased fields (e.g. ~5 of ~185 on a mapped financials table), and the load-bearing fields (`amount`, `scenario`, account groups, dates) are frequently *not* among them. Treat the alias/by-id choice **per field**: the `get_fields_by_id` operation (`params={"id": "<table_id>"}`) returns every field with its numeric `id` and its `alias` (empty if none). Address a field by alias (via the `*_by_alias` operations) when it has one, else by numeric `id` (via the `*_by_id` operations). By-id always works — never abandon the query because the aliased set is thin.
 
    The DR.GET dimension names parsed from the workbook formula in Phase 1 are
    already the client's literal field names, so use them as-is in the
-   aggregation `filters`; only fall back to schema matching if one isn't an
+   aggregation `body.filters`; only fall back to schema matching if one isn't an
    exact field name.
 
 **Aggregation-field failures are handled reactively, not pre-probed.** If the
@@ -273,7 +302,7 @@ Step 3.3 aggregation call 500s on a dimension field, re-inspect the schema for
 a sibling account-level field from the discovered schema (orgs often carry
 in-between levels, or `account_group_l1`-style twins) and retry — this is also
 a likely cause of a total mismatch in Phase 4. If an
-alias call fails, fall back to the by-id twin.
+alias call fails, fall back to the by-id operation.
 
 #### Step 3.2 - Determine Drill-Down Dimensions
 
@@ -285,14 +314,14 @@ If no `--by` was supplied:
 - Common useful drill-down dimensions (name hints — match against the discovered schema): `Account Name`/`Account Full`, `DR_ACC_L2`-style account levels, `Vendor`, `Department L1`/`Department L2`, `Reporting Unit`, `Entity`.
 - Ask the user which fields they want to break down by, suggesting the most useful ones.
 
-> **Async fetch — aggregations and distinct values run as start → poll.** `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` take the same arguments as the retired blocking calls (dimensions/metrics/filters; table id + field id, or alias + field alias) and return immediately with `{"status": "pending", "handle": {...}}`. Echo that `handle` back verbatim to the matching `get_aggregation_result_by_*` / `get_distinct_values_result_by_*` tool: a `{"status": "running", "retry_after_seconds": N}` response means poll again with the same handle after ~N seconds (≈5s) — it is not an error, and large jobs may take several polls; when ready, the result arrives in the familiar shape (for distinct values, pass `limit` to the result tool). An expired/unknown-handle error means restart with the `start_*` tool. *Transitional fallback:* if the `start_*` tools aren't available on the connector (older server), the blocking twins `get_aggregated_data_by_*` / `get_distinct_values_by_*` still work with the same arguments.
+> **Long-running operations — one call, resume on `running`.** The `start_aggregation_by_id`/`_by_alias` and `start_distinct_values_by_id`/`_by_alias` operations return their result in the same `execute_operation` call (the server waits up to ~20 s). If the answer is `{"status": "running", "resume_token": "<t>", …}`, call `execute_operation` again with the same `name` and `params={"resume_token": "<t>"}` only — it is not an error, and large jobs may need several resumes. An `invalid_params` error naming the token means start the operation again without it. There is no handle and no separate result step. Distinct values take no `limit`; trim the returned list client-side when you need fewer.
 
 #### Step 3.3 - Build the Aggregation Query
 
 Combine:
-1. **DR.GET dimension filters** (from Phase 1) - these become `filters` on the aggregation
-2. **Global filters from dr control** (from Phase 2) - these become additional `filters`
-3. **Drill-down dimensions** (from Step 3.2) - these become `dimensions` on the aggregation
+1. **DR.GET dimension filters** (from Phase 1) - these become `body.filters` on the aggregation
+2. **Global filters from dr control** (from Phase 2) - these become additional `body.filters`
+3. **Drill-down dimensions** (from Step 3.2) - these become `body.dimensions` on the aggregation
 4. **Metric:** `SUM` on `<amount_field>` (the value field discovered in Step 3.1)
 
 Build a filters list (alias path):
@@ -310,25 +339,31 @@ Build a filters list (alias path):
   filter the results client-side after the response — both work.
 - Text fields (`Scenario`, `Account Group L0`, etc.) use value-list filters.
 
-Then call `start_aggregation_by_alias` (preferred when the table has an alias):
+Then run the `start_aggregation_by_alias` operation (preferred when the table has an alias):
 
-    start_aggregation_by_alias(
-        alias="<financials_alias>",
-        dimensions=["<drill-down-field-1>", "<drill-down-field-2>"],
-        metrics=[{"field": "<amount_field>", "agg": "SUM"}],
-        filters=<combined_filters>
+    execute_operation(
+        name="start_aggregation_by_alias",
+        params={
+            "alias": "<financials_alias>",
+            "body": {
+                "dimensions": ["<drill-down-field-1>", "<drill-down-field-2>"],
+                "metrics": [{"field": "<amount_field>", "agg": "SUM"}],
+                "filters": <combined_filters>
+            }
+        }
     )
 
-→ poll `get_aggregation_result_by_alias(handle)` until ready (async-fetch pattern).
+The result comes back in the same call; on `{"status": "running", "resume_token": …}`
+re-call with `params={"resume_token": "<token>"}` only.
 
-By-id fallback (no alias): `start_aggregation_by_id(table_id="<financials_table_id>",
-dimensions=[<drill-down-field-id-1>, <drill-down-field-id-2>], metrics=[{"field_id":
-<amount_field_id>, "agg": "SUM"}], filters=<combined_filters>)` → poll
-`get_aggregation_result_by_id(handle)` until ready (async-fetch pattern).
+By-id fallback (no alias): `execute_operation(name="start_aggregation_by_id",
+params={"id": "<financials_table_id>", "body": {"dimensions": [<drill-down-field-id-1>,
+<drill-down-field-id-2>], "metrics": [{"field_id": <amount_field_id>, "agg": "SUM"}],
+"filters": <combined_filters>}})` — one call, resume on `running`.
 
-**Important:** Use the aggregation start→poll tools (`start_aggregation_by_*` →
-`get_aggregation_result_by_*`), not `get_data_by_alias` / `get_data_by_id`, because aggregation
-has NO row limit and returns properly computed totals. The row-fetch tools cap at 500 rows and
+**Important:** Use the aggregation operations (`start_aggregation_by_*`), not the
+`get_data_by_alias` / `get_data_by_id` operations, because aggregation has NO row limit and
+returns properly computed totals. The row-fetch operations cap at 1000 rows a page and
 would return incomplete data.
 
 #### Step 3.4 - Handle Derived Formulas (Multiple DR.GET Sources)
@@ -344,11 +379,11 @@ Example for `=B6-B7` where B6 = DR.GET(Revenues) and B7 = DR.GET(COGS):
 
 **This step is CRITICAL. Never skip it.**
 
-If a result arrives with `"truncated": true`, the rows are an incomplete prefix, but the top-level `totals` field beside them is still exact for the SUM used here — computed across all groups, not just the returned prefix, so truncation does not affect it. Run the validation below against `totals`, **never by summing truncated rows** (summing the prefix silently under-counts and would fail the match against the cell). The presented breakdown, however, still needs complete rows: narrow the query per the `guidance` (more filters / fewer columns / lower limit+offset paging) and re-fetch before presenting; never present a truncated prefix as the complete breakdown.
+If a result arrives with `"truncated": true`, the rows are an incomplete prefix, but `metadata.totals` is still exact for the SUM used here (exact for every aggregation type) — computed across all groups, not just the returned prefix, and truncation keeps it. Run the validation below against `metadata.totals`, **never by summing truncated rows** (summing the prefix silently under-counts and would fail the match against the cell). The presented breakdown, however, still needs complete rows: narrow the query per the `guidance` (more filters / fewer columns / lower limit+offset paging) and re-fetch before presenting; never present a truncated prefix as the complete breakdown.
 
 After receiving the aggregation results:
 
-1. Take the grand total of the `Amount` values in the drill-down result — read it from the top-level `totals` field when present (exact even under truncation); sum the rows only when `totals` is absent **and** the response is complete (dimension-less aggregations omit `totals` — the single row IS the total — and responses cached before the rollout may omit it). A truncated response without `totals` can validate nothing — re-run the aggregation once (a fresh run may return `totals`); if it still carries none, narrow or chunk until the rows are complete and sum those, and never validate against a prefix.
+1. Take the grand total of the `Amount` values in the drill-down result — read it from `metadata.totals` when present (exact even under truncation); sum the rows only when `metadata.totals` is absent **and** the response is complete (dimension-less aggregations omit it — the single row IS the total; with no matching group `data` may hold one grand-total row; responses cached before the rollout may omit it). If the answer came as a file (`"delivery": "file"`), its totals are the top-level `totals`. A truncated response without `metadata.totals` can validate nothing — re-run the aggregation once (a fresh run may return `metadata.totals`); if it still carries none, narrow or chunk until the rows are complete and sum those, and never validate against a prefix.
 2. Compare this total to the original cell value (cached value from the workbook).
 3. Check the match:
 
@@ -364,7 +399,7 @@ Common causes and fixes:
 | Cause | Diagnosis | Fix |
 |-------|-----------|-----|
 | **Missing global filter** | The dr control sheet has a filter you did not apply | Re-read the control sheet, check for additional filter cells or sheets |
-| **Wrong field mapping** | A dimension name in DR.GET does not match the Datarails field name exactly | Use `list_aliased_fields` / `get_fields_by_id` to verify field names; try a sibling account-level field from the discovered schema (orgs often carry in-between levels) |
+| **Wrong field mapping** | A dimension name in DR.GET does not match the Datarails field name exactly | Use the `list_aliased_fields` / `get_fields_by_id` operations to verify field names; try a sibling account-level field from the discovered schema (orgs often carry in-between levels) |
 | **Date format mismatch** | Reporting Date serial number not matching | Verify the date value and format being sent |
 | **IncludeNullValues not applied** | The global filter includes nulls but the query does not | Add a separate query for NULL values in that field and combine |
 | **Exclusion filter reversed** | IsExcluded true was not handled correctly | Double-check: if excluded, the values should be in the exclusion list |
